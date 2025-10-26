@@ -586,6 +586,7 @@ local panelAnimationTime = 0.35
 local function closePanel() end
 local function closeFunPanel() end
 local function closeSettingsPanel() end
+local function ApplyTheme(newColor) end -- Forward declare ApplyTheme for panel section
 
 function closeFunPanel() 
 	if FunPanel and funPanelOpen then
@@ -643,6 +644,14 @@ function closeSettingsPanel()
         Size = UDim2.new(1, 0, 0, 0)
     }):Play()
     settingsPanelOpen = false
+    
+    -- Ensure color wheel is hidden when closing settings
+    local colorWheelFrame = SettingsPanel:FindFirstChild("ColorWheelFrame")
+    local settingsPad = SettingsPanel:FindFirstChild("settingsPad")
+    if colorWheelFrame and settingsPad then
+        colorWheelFrame.Visible = false
+        settingsPad.Visible = true -- Show main settings buttons again
+    end
 end
 
 local function openSettingsPanel()
@@ -651,6 +660,12 @@ local function openSettingsPanel()
     if panelOpen then closePanel() end
     if funPanelOpen then closeFunPanel() end
     
+    -- Ensure correct initial visibility state when opening
+    local settingsPad = SettingsPanel and SettingsPanel:FindFirstChild("settingsPad")
+    local colorWheelFrame = SettingsPanel and SettingsPanel:FindFirstChild("ColorWheelFrame")
+    if settingsPad then settingsPad.Visible = true end
+    if colorWheelFrame then colorWheelFrame.Visible = false end
+
     -- Animate open
     TweenService:Create(SettingsPanel, TweenInfo.new(panelAnimationTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
         Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
@@ -674,7 +689,7 @@ if FunPanel then
     local backBtn = FunPanel:FindFirstChild("funPad"):FindFirstChildOfClass("TextButton")
     if backBtn then table.insert(guiElements, backBtn) end
 end
--- SettingsPanel will be created later, we'll add its button then
+-- SettingsPanel buttons will be added when it's created
 
 
 Red.MouseButton1Click:Connect(function()
@@ -687,21 +702,27 @@ Red.MouseButton1Click:Connect(function()
     
 	local fadeOut = TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
     
-    -- Fade out all necessary elements
-	for _, obj in ipairs(guiElements) do
-		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-			TweenService:Create(obj, fadeOut, {TextTransparency = 1}):Play()
-		end
-		if obj:IsA("Frame") or obj:IsA("TextButton") then
-			TweenService:Create(obj, fadeOut, {BackgroundTransparency = 1}):Play()
-		end
+    -- Fade out all necessary elements (guiElements gets populated fully later)
+    task.delay(0.1, function() -- Delay slightly to ensure settings buttons are added
+        for _, obj in ipairs(guiElements) do
+            if obj and obj.Parent then -- Check if object exists and has a parent
+                if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                    pcall(function() TweenService:Create(obj, fadeOut, {TextTransparency = 1}):Play() end) -- Wrap in pcall for safety
+                end
+                if obj:IsA("Frame") or obj:IsA("TextButton") or obj:IsA("ImageButton") then -- Include ImageButton
+                     pcall(function() TweenService:Create(obj, fadeOut, {BackgroundTransparency = 1}):Play() end)
+                end
+                 if obj:IsA("ImageButton") then -- Fade image too
+                     pcall(function() TweenService:Create(obj, fadeOut, {ImageTransparency = 1}):Play() end)
+                end
+            end
+        end
+    end)
+    
+	task.wait(0.7) -- Increased wait time
+	if ScreenGui and ScreenGui.Parent then -- Check if still valid before destroying
+		ScreenGui:Destroy()
 	end
-    
-	-- Fade out the container and destroy the GUI after the fade completes
-    -- MainFrame is already in guiElements
-    
-	task.wait(0.6)
-	ScreenGui:Destroy()
 end)
 
 Yellow.MouseButton1Click:Connect(function()
@@ -1181,9 +1202,9 @@ do
 	end)
 
 	task.spawn(function()
-		while ScreenGui.Parent do
+		while ScreenGui and ScreenGui.Parent do -- Check ScreenGui exists
             if not Candy.IsRunning() then
-			    partsLabel.Text = "Parts Teleported To: " .. tostring(Candy.GetVisited())
+			    pcall(function() partsLabel.Text = "Parts Teleported To: " .. tostring(Candy.GetVisited()) end) -- Wrap in pcall
             end
 			task.wait(0.5)
 		end
@@ -1303,6 +1324,88 @@ end
 -- =======================================================================================
 -- 6. Settings Panel (TOP Slide-Down) Setup
 -- =======================================================================================
+-- Helper function to get contrasting text color
+local function getContrastingTextColor(color)
+    -- Using luminance formula
+    local luminance = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B)
+    if luminance > 0.5 then
+        return Color3.new(0, 0, 0) -- Black text for light colors
+    else
+        return Color3.new(1, 1, 1) -- White text for dark colors
+    end
+end
+
+-- Define ApplyTheme function before it's used in the settings panel
+function ApplyTheme(newColor)
+    local darkerColor = newColor:Lerp(Color3.new(0,0,0), 0.3)
+    local panelColor = newColor:Lerp(Color3.new(0,0,0), 0.1)
+    local buttonColor = newColor:Lerp(Color3.new(0,0,0), 0.2)
+    local mainButtonColor = newColor:Lerp(Color3.new(0.1, 0.1, 0.1), 0.4)
+    local colorWheelFrameBg = panelColor:Lerp(Color3.new(0,0,0), 0.1)
+    
+    -- Get contrasting text color
+    local textColor = getContrastingTextColor(newColor)
+    local darkTextColor = getContrastingTextColor(darkerColor)
+    
+    -- Update global colors table
+    COLORS.Main = newColor
+    COLORS.TitleBar = darkerColor
+    COLORS.Text = darkTextColor -- Update main text color based on title bar
+    
+    -- Apply to main frames
+    TweenService:Create(MainFrame, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
+    TweenService:Create(Content, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
+    TweenService:Create(TitleBar, TWEEN_INFO, {BackgroundColor3 = darkerColor}):Play()
+    
+    -- Apply to text
+    TweenService:Create(Title, TWEEN_INFO, {TextColor3 = darkTextColor}):Play()
+    TweenService:Create(Label, TWEEN_INFO, {TextColor3 = textColor}):Play()
+
+    -- Apply to panels (check existence)
+    if slidePanel then TweenService:Create(slidePanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play() end
+    if FunPanel then TweenService:Create(FunPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play() end
+    if SettingsPanel then TweenService:Create(SettingsPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play() end
+    
+    -- Apply to main buttons
+    TweenService:Create(candyLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+    TweenService:Create(funLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+    TweenService:Create(settingsLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+    
+    -- Apply to panel back buttons (check existence)
+    local candyBackBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChildOfClass("TextButton")
+    local funBackBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChildOfClass("TextButton")
+    local settingsBackBtn = SettingsPanel and SettingsPanel:FindFirstChild("settingsPad") and SettingsPanel.settingsPad:FindFirstChild("SettingsBackButton")
+    local colorThemeBtn = SettingsPanel and SettingsPanel:FindFirstChild("settingsPad") and SettingsPanel.settingsPad:FindFirstChild("ColorThemeButton")
+    local colorWheelBackBtn = SettingsPanel and SettingsPanel:FindFirstChild("ColorWheelFrame") and SettingsPanel.ColorWheelFrame:FindFirstChild("ColorWheelBackButton")
+    
+    if candyBackBtn then TweenService:Create(candyBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+    if funBackBtn then TweenService:Create(funBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+    if settingsBackBtn then TweenService:Create(settingsBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+    if colorThemeBtn then TweenService:Create(colorThemeBtn, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play() end
+    if colorWheelBackBtn then TweenService:Create(colorWheelBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+    
+    -- Update Candy panel buttons (check existence)
+    local startBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChild("Start Auto-Farm")
+    if startBtn then TweenService:Create(startBtn, TWEEN_INFO, {BackgroundColor3 = buttonColor, TextColor3 = getContrastingTextColor(buttonColor)}):Play() end
+    
+    -- Update Fun panel buttons (check existence)
+    local stealBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChild("Start Stealing Brainrots")
+    if stealBtn then
+        -- Only update color if inactive
+        if not BrainrotStealer.IsRunning() then
+            COLORS.ButtonBrainrotInactive = buttonColor:Lerp(Color3.new(0,0,0), 0.2)
+            TweenService:Create(stealBtn, TWEEN_INFO, {BackgroundColor3 = COLORS.ButtonBrainrotInactive, TextColor3 = getContrastingTextColor(COLORS.ButtonBrainrotInactive)}):Play()
+        else -- Update active color slightly too
+             COLORS.ButtonBrainrotActive = buttonColor:Lerp(Color3.fromRGB(255,0,0), 0.5) -- Make active color derived but still reddish
+             TweenService:Create(stealBtn, TWEEN_INFO, {BackgroundColor3 = COLORS.ButtonBrainrotActive, TextColor3 = getContrastingTextColor(COLORS.ButtonBrainrotActive)}):Play()
+        end
+    end
+    
+    -- Update color wheel frame background (check existence)
+    local colorWheelFrame = SettingsPanel and SettingsPanel:FindFirstChild("ColorWheelFrame")
+    if colorWheelFrame then TweenService:Create(colorWheelFrame, TWEEN_INFO, {BackgroundColor3 = colorWheelFrameBg}):Play() end
+end
+
 do
 	SettingsPanel = Instance.new("Frame") 
 	SettingsPanel.Name = "SettingsPanel" 
@@ -1315,11 +1418,13 @@ do
 	SettingsPanel.Parent = MainFrame
 	Instance.new("UICorner", SettingsPanel).CornerRadius = UDim.new(0, 8)
 
-	-- inner padding frame
+	-- ===================================================
+    -- Main Settings View (settingsPad)
+    -- ===================================================
 	local settingsPad = Instance.new("Frame") 
     settingsPad.Name = "settingsPad"
-	settingsPad.Size = UDim2.new(1, -16, 1, -16)
-	settingsPad.Position = UDim2.new(0, 8, 0, 8)
+	settingsPad.Size = UDim2.new(1, 0, 1, 0) -- Takes full panel size
+	settingsPad.Position = UDim2.new(0, 0, 0, 0)
 	settingsPad.BackgroundTransparency = 1
 	settingsPad.Parent = SettingsPanel
 
@@ -1328,9 +1433,10 @@ do
 	settingsLayout.FillDirection = Enum.FillDirection.Vertical
 	settingsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	settingsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    settingsLayout.Padding = UDim.new(0, 15) -- Add padding for spacing
 	settingsLayout.Parent = settingsPad
 
-	-- Go Back button
+	-- Go Back button (Closes entire Settings Panel)
 	local settingsBackBtn = Instance.new("TextButton") 
 	settingsBackBtn.Name = "SettingsBackButton" -- For guiElements list
 	settingsBackBtn.Size = UDim2.new(0, 220, 0, 36)
@@ -1343,11 +1449,11 @@ do
 	settingsBackBtn.LayoutOrder = 0
 	Instance.new("UICorner", settingsBackBtn).CornerRadius = UDim.new(0, 6)
     
-    -- Color Theme button
+    -- Color Theme button (Opens Color Wheel View)
     local colorThemeBtn = Instance.new("TextButton")
     colorThemeBtn.Name = "ColorThemeButton"
     colorThemeBtn.Size = UDim2.new(0, 220, 0, 36)
-    colorThemeBtn.BackgroundColor3 = COLORS.TitleBar
+    colorThemeBtn.BackgroundColor3 = COLORS.TitleBar -- Use TitleBar color for consistency
     colorThemeBtn.TextColor3 = COLORS.Text
     colorThemeBtn.Font = Enum.Font.SourceSansBold
     colorThemeBtn.TextSize = 14
@@ -1356,710 +1462,162 @@ do
     colorThemeBtn.LayoutOrder = 1
     Instance.new("UICorner", colorThemeBtn).CornerRadius = UDim.new(0, 6)
     
-    -- Add the back button and new theme button to the main guiElements list for fade-out
+    -- Add the buttons to the main guiElements list for fade-out
     table.insert(guiElements, settingsBackBtn)
     table.insert(guiElements, colorThemeBtn)
 
     -- ===================================================
-    -- Color Theme Panel
+    -- Color Wheel View (ColorWheelFrame)
     -- ===================================================
-    local ColorThemes = {
-        {Name = "Default", Color = Color3.fromRGB(2, 13, 33)},
-        {Name = "snow", Color = Color3.fromRGB(255, 250, 250)},
-        {Name = "snow2", Color = Color3.fromRGB(238, 233, 233)},
-        {Name = "RosyBrown1", Color = Color3.fromRGB(255, 193, 193)},
-        {Name = "RosyBrown2", Color = Color3.fromRGB(238, 180, 180)},
-        {Name = "snow3", Color = Color3.fromRGB(205, 201, 201)},
-        {Name = "LightCoral", Color = Color3.fromRGB(240, 128, 128)},
-        {Name = "IndianRed1", Color = Color3.fromRGB(255, 106, 106)},
-        {Name = "RosyBrown3", Color = Color3.fromRGB(205, 155, 155)},
-        {Name = "IndianRed2", Color = Color3.fromRGB(238, 99, 99)},
-        {Name = "RosyBrown", Color = Color3.fromRGB(188, 143, 143)},
-        {Name = "brown1", Color = Color3.fromRGB(255, 64, 64)},
-        {Name = "firebrick1", Color = Color3.fromRGB(255, 48, 48)},
-        {Name = "brown2", Color = Color3.fromRGB(238, 59, 59)},
-        {Name = "IndianRed", Color = Color3.fromRGB(205, 92, 92)},
-        {Name = "IndianRed3", Color = Color3.fromRGB(205, 85, 85)},
-        {Name = "firebrick2", Color = Color3.fromRGB(238, 44, 44)},
-        {Name = "snow4", Color = Color3.fromRGB(139, 137, 137)},
-        {Name = "brown3", Color = Color3.fromRGB(205, 51, 51)},
-        {Name = "red", Color = Color3.fromRGB(255, 0, 0)},
-        {Name = "RosyBrown4", Color = Color3.fromRGB(139, 105, 105)},
-        {Name = "firebrick3", Color = Color3.fromRGB(205, 38, 38)},
-        {Name = "red2", Color = Color3.fromRGB(238, 0, 0)},
-        {Name = "firebrick", Color = Color3.fromRGB(178, 34, 34)},
-        {Name = "brown", Color = Color3.fromRGB(165, 42, 42)},
-        {Name = "red3", Color = Color3.fromRGB(205, 0, 0)},
-        {Name = "IndianRed4", Color = Color3.fromRGB(139, 58, 58)},
-        {Name = "brown4", Color = Color3.fromRGB(139, 35, 35)},
-        {Name = "firebrick4", Color = Color3.fromRGB(139, 26, 26)},
-        {Name = "DarkRed", Color = Color3.fromRGB(139, 0, 0)},
-        {Name = "red4", Color = Color3.fromRGB(139, 0, 0)},
-        {Name = "maroon (SVG)", Color = Color3.fromRGB(128, 0, 0)},
-        {Name = "LightPink1", Color = Color3.fromRGB(255, 174, 185)},
-        {Name = "LightPink3", Color = Color3.fromRGB(205, 140, 149)},
-        {Name = "LightPink4", Color = Color3.fromRGB(139, 95, 101)},
-        {Name = "LightPink2", Color = Color3.fromRGB(238, 162, 173)},
-        {Name = "LightPink", Color = Color3.fromRGB(255, 182, 193)},
-        {Name = "pink", Color = Color3.fromRGB(255, 192, 203)},
-        {Name = "crimson", Color = Color3.fromRGB(220, 20, 60)},
-        {Name = "pink1", Color = Color3.fromRGB(255, 181, 197)},
-        {Name = "pink2", Color = Color3.fromRGB(238, 169, 184)},
-        {Name = "pink3", Color = Color3.fromRGB(205, 145, 158)},
-        {Name = "pink4", Color = Color3.fromRGB(139, 99, 108)},
-        {Name = "PaleVioletRed4", Color = Color3.fromRGB(139, 71, 93)},
-        {Name = "PaleVioletRed", Color = Color3.fromRGB(219, 112, 147)},
-        {Name = "PaleVioletRed2", Color = Color3.fromRGB(238, 121, 159)},
-        {Name = "PaleVioletRed1", Color = Color3.fromRGB(255, 130, 171)},
-        {Name = "PaleVioletRed3", Color = Color3.fromRGB(205, 104, 137)},
-        {Name = "LavenderBlush", Color = Color3.fromRGB(255, 240, 245)},
-        {Name = "LavenderBlush3", Color = Color3.fromRGB(205, 193, 197)},
-        {Name = "LavenderBlush2", Color = Color3.fromRGB(238, 224, 229)},
-        {Name = "LavenderBlush4", Color = Color3.fromRGB(139, 131, 134)},
-        {Name = "maroon (X11)", Color = Color3.fromRGB(176, 48, 96)},
-        {Name = "HotPink3", Color = Color3.fromRGB(205, 96, 144)},
-        {Name = "VioletRed3", Color = Color3.fromRGB(205, 50, 120)},
-        {Name = "VioletRed1", Color = Color3.fromRGB(255, 62, 150)},
-        {Name = "VioletRed2", Color = Color3.fromRGB(238, 58, 140)},
-        {Name = "VioletRed4", Color = Color3.fromRGB(139, 34, 82)},
-        {Name = "HotPink2", Color = Color3.fromRGB(238, 106, 167)},
-        {Name = "HotPink1", Color = Color3.fromRGB(255, 110, 180)},
-        {Name = "HotPink4", Color = Color3.fromRGB(139, 58, 98)},
-        {Name = "HotPink", Color = Color3.fromRGB(255, 105, 180)},
-        {Name = "DeepPink", Color = Color3.fromRGB(255, 20, 147)},
-        {Name = "DeepPink2", Color = Color3.fromRGB(238, 18, 137)},
-        {Name = "DeepPink3", Color = Color3.fromRGB(205, 16, 118)},
-        {Name = "DeepPink4", Color = Color3.fromRGB(139, 10, 80)},
-        {Name = "maroon1", Color = Color3.fromRGB(255, 52, 179)},
-        {Name = "maroon2", Color = Color3.fromRGB(238, 48, 167)},
-        {Name = "maroon3", Color = Color3.fromRGB(205, 41, 144)},
-        {Name = "maroon4", Color = Color3.fromRGB(139, 28, 98)},
-        {Name = "MediumVioletRed", Color = Color3.fromRGB(199, 21, 133)},
-        {Name = "VioletRed", Color = Color3.fromRGB(208, 32, 144)},
-        {Name = "orchid2", Color = Color3.fromRGB(238, 122, 233)},
-        {Name = "orchid", Color = Color3.fromRGB(218, 112, 214)},
-        {Name = "orchid1", Color = Color3.fromRGB(255, 131, 250)},
-        {Name = "orchid3", Color = Color3.fromRGB(205, 105, 201)},
-        {Name = "orchid4", Color = Color3.fromRGB(139, 71, 137)},
-        {Name = "thistle1", Color = Color3.fromRGB(255, 225, 255)},
-        {Name = "thistle2", Color = Color3.fromRGB(238, 210, 238)},
-        {Name = "plum1", Color = Color3.fromRGB(255, 187, 255)},
-        {Name = "plum2", Color = Color3.fromRGB(238, 174, 238)},
-        {Name = "thistle", Color = Color3.fromRGB(216, 191, 216)},
-        {Name = "thistle3", Color = Color3.fromRGB(205, 181, 205)},
-        {Name = "plum", Color = Color3.fromRGB(221, 160, 221)},
-        {Name = "violet", Color = Color3.fromRGB(238, 130, 238)},
-        {Name = "plum3", Color = Color3.fromRGB(205, 150, 205)},
-        {Name = "thistle4", Color = Color3.fromRGB(139, 123, 139)},
-        {Name = "fuchsia", Color = Color3.fromRGB(255, 0, 255)},
-        {Name = "magenta", Color = Color3.fromRGB(255, 0, 255)},
-        {Name = "plum4", Color = Color3.fromRGB(139, 102, 139)},
-        {Name = "magenta2", Color = Color3.fromRGB(238, 0, 238)},
-        {Name = "magenta3", Color = Color3.fromRGB(205, 0, 205)},
-        {Name = "DarkMagenta", Color = Color3.fromRGB(139, 0, 139)},
-        {Name = "magenta4", Color = Color3.fromRGB(139, 0, 139)},
-        {Name = "purple (SVG)", Color = Color3.fromRGB(128, 0, 128)},
-        {Name = "MediumOrchid", Color = Color3.fromRGB(186, 85, 211)},
-        {Name = "MediumOrchid1", Color = Color3.fromRGB(224, 102, 255)},
-        {Name = "MediumOrchid2", Color = Color3.fromRGB(209, 95, 238)},
-        {Name = "MediumOrchid3", Color = Color3.fromRGB(180, 82, 205)},
-        {Name = "MediumOrchid4", Color = Color3.fromRGB(122, 55, 139)},
-        {Name = "DarkViolet", Color = Color3.fromRGB(148, 0, 211)},
-        {Name = "DarkOrchid", Color = Color3.fromRGB(153, 50, 204)},
-        {Name = "DarkOrchid1", Color = Color3.fromRGB(191, 62, 255)},
-        {Name = "DarkOrchid3", Color = Color3.fromRGB(154, 50, 205)},
-        {Name = "DarkOrchid2", Color = Color3.fromRGB(178, 58, 238)},
-        {Name = "DarkOrchid4", Color = Color3.fromRGB(104, 34, 139)},
-        {Name = "purple (X11)", Color = Color3.fromRGB(160, 32, 240)},
-        {Name = "indigo", Color = Color3.fromRGB(75, 0, 130)},
-        {Name = "BlueViolet", Color = Color3.fromRGB(138, 43, 226)},
-        {Name = "purple2", Color = Color3.fromRGB(145, 44, 238)},
-        {Name = "purple3", Color = Color3.fromRGB(125, 38, 205)},
-        {Name = "purple4", Color = Color3.fromRGB(85, 26, 139)},
-        {Name = "purple1", Color = Color3.fromRGB(155, 48, 255)},
-        {Name = "MediumPurple", Color = Color3.fromRGB(147, 112, 219)},
-        {Name = "MediumPurple1", Color = Color3.fromRGB(171, 130, 255)},
-        {Name = "MediumPurple2", Color = Color3.fromRGB(159, 121, 238)},
-        {Name = "MediumPurple3", Color = Color3.fromRGB(137, 104, 205)},
-        {Name = "MediumPurple4", Color = Color3.fromRGB(93, 71, 139)},
-        {Name = "DarkSlateBlue", Color = Color3.fromRGB(72, 61, 139)},
-        {Name = "LightSlateBlue", Color = Color3.fromRGB(132, 112, 255)},
-        {Name = "MediumSlateBlue", Color = Color3.fromRGB(123, 104, 238)},
-        {Name = "SlateBlue", Color = Color3.fromRGB(106, 90, 205)},
-        {Name = "SlateBlue1", Color = Color3.fromRGB(131, 111, 255)},
-        {Name = "SlateBlue2", Color = Color3.fromRGB(122, 103, 238)},
-        {Name = "SlateBlue3", Color = Color3.fromRGB(105, 89, 205)},
-        {Name = "SlateBlue4", Color = Color3.fromRGB(71, 60, 139)},
-        {Name = "GhostWhite", Color = Color3.fromRGB(248, 248, 255)},
-        {Name = "lavender", Color = Color3.fromRGB(230, 230, 250)},
-        {Name = "blue", Color = Color3.fromRGB(0, 0, 255)},
-        {Name = "blue2", Color = Color3.fromRGB(0, 0, 238)},
-        {Name = "blue3", Color = Color3.fromRGB(0, 0, 205)},
-        {Name = "MediumBlue", Color = Color3.fromRGB(0, 0, 205)},
-        {Name = "blue4", Color = Color3.fromRGB(0, 0, 139)},
-        {Name = "DarkBlue", Color = Color3.fromRGB(0, 0, 139)},
-        {Name = "MidnightBlue", Color = Color3.fromRGB(25, 25, 112)},
-        {Name = "navy", Color = Color3.fromRGB(0, 0, 128)},
-        {Name = "RoyalBlue", Color = Color3.fromRGB(65, 105, 225)},
-        {Name = "RoyalBlue1", Color = Color3.fromRGB(72, 118, 255)},
-        {Name = "RoyalBlue2", Color = Color3.fromRGB(67, 110, 238)},
-        {Name = "RoyalBlue3", Color = Color3.fromRGB(58, 95, 205)},
-        {Name = "RoyalBlue4", Color = Color3.fromRGB(39, 64, 139)},
-        {Name = "CornflowerBlue", Color = Color3.fromRGB(100, 149, 237)},
-        {Name = "LightSteelBlue", Color = Color3.fromRGB(176, 196, 222)},
-        {Name = "LightSteelBlue1", Color = Color3.fromRGB(202, 225, 255)},
-        {Name = "LightSteelBlue2", Color = Color3.fromRGB(188, 210, 238)},
-        {Name = "LightSteelBlue3", Color = Color3.fromRGB(162, 181, 205)},
-        {Name = "LightSteelBlue4", Color = Color3.fromRGB(110, 123, 139)},
-        {Name = "SlateGray4", Color = Color3.fromRGB(108, 123, 139)},
-        {Name = "SlateGray1", Color = Color3.fromRGB(198, 226, 255)},
-        {Name = "SlateGray2", Color = Color3.fromRGB(185, 211, 238)},
-        {Name = "SlateGray3", Color = Color3.fromRGB(159, 182, 205)},
-        {Name = "LightSlateGray", Color = Color3.fromRGB(119, 136, 153)},
-        {Name = "SlateGray", Color = Color3.fromRGB(112, 128, 144)},
-        {Name = "DodgerBlue", Color = Color3.fromRGB(30, 144, 255)},
-        {Name = "DodgerBlue2", Color = Color3.fromRGB(28, 134, 238)},
-        {Name = "DodgerBlue4", Color = Color3.fromRGB(16, 78, 139)},
-        {Name = "DodgerBlue3", Color = Color3.fromRGB(24, 116, 205)},
-        {Name = "AliceBlue", Color = Color3.fromRGB(240, 248, 255)},
-        {Name = "SteelBlue4", Color = Color3.fromRGB(54, 100, 139)},
-        {Name = "SteelBlue", Color = Color3.fromRGB(70, 130, 180)},
-        {Name = "SteelBlue1", Color = Color3.fromRGB(99, 184, 255)},
-        {Name = "SteelBlue2", Color = Color3.fromRGB(92, 172, 238)},
-        {Name = "SteelBlue3", Color = Color3.fromRGB(79, 148, 205)},
-        {Name = "SkyBlue4", Color = Color3.fromRGB(74, 112, 139)},
-        {Name = "SkyBlue1", Color = Color3.fromRGB(135, 206, 255)},
-        {Name = "SkyBlue2", Color = Color3.fromRGB(126, 192, 238)},
-        {Name = "SkyBlue3", Color = Color3.fromRGB(108, 166, 205)},
-        {Name = "LightSkyBlue", Color = Color3.fromRGB(135, 206, 250)},
-        {Name = "LightSkyBlue4", Color = Color3.fromRGB(96, 123, 139)},
-        {Name = "LightSkyBlue1", Color = Color3.fromRGB(176, 226, 255)},
-        {Name = "LightSkyBlue2", Color = Color3.fromRGB(164, 211, 238)},
-        {Name = "LightSkyBlue3", Color = Color3.fromRGB(141, 182, 205)},
-        {Name = "SkyBlue", Color = Color3.fromRGB(135, 206, 235)},
-        {Name = "LightBlue3", Color = Color3.fromRGB(154, 192, 205)},
-        {Name = "DeepSkyBlue", Color = Color3.fromRGB(0, 191, 255)},
-        {Name = "DeepSkyBlue2", Color = Color3.fromRGB(0, 178, 238)},
-        {Name = "DeepSkyBlue4", Color = Color3.fromRGB(0, 104, 139)},
-        {Name = "DeepSkyBlue3", Color = Color3.fromRGB(0, 154, 205)},
-        {Name = "LightBlue1", Color = Color3.fromRGB(191, 239, 255)},
-        {Name = "LightBlue2", Color = Color3.fromRGB(178, 223, 238)},
-        {Name = "LightBlue", Color = Color3.fromRGB(173, 216, 230)},
-        {Name = "LightBlue4", Color = Color3.fromRGB(104, 131, 139)},
-        {Name = "PowderBlue", Color = Color3.fromRGB(176, 224, 230)},
-        {Name = "CadetBlue1", Color = Color3.fromRGB(152, 245, 255)},
-        {Name = "CadetBlue2", Color = Color3.fromRGB(142, 229, 238)},
-        {Name = "CadetBlue3", Color = Color3.fromRGB(122, 197, 205)},
-        {Name = "CadetBlue4", Color = Color3.fromRGB(83, 134, 139)},
-        {Name = "turquoise1", Color = Color3.fromRGB(0, 245, 255)},
-        {Name = "turquoise2", Color = Color3.fromRGB(0, 229, 238)},
-        {Name = "turquoise3", Color = Color3.fromRGB(0, 197, 205)},
-        {Name = "turquoise4", Color = Color3.fromRGB(0, 134, 139)},
-        {Name = "CadetBlue", Color = Color3.fromRGB(95, 158, 160)},
-        {Name = "DarkTurquoise", Color = Color3.fromRGB(0, 206, 209)},
-        {Name = "azure", Color = Color3.fromRGB(240, 255, 255)},
-        {Name = "LightCyan", Color = Color3.fromRGB(224, 255, 255)},
-        {Name = "azure2", Color = Color3.fromRGB(224, 238, 238)},
-        {Name = "LightCyan2", Color = Color3.fromRGB(209, 238, 238)},
-        {Name = "PaleTurquoise1", Color = Color3.fromRGB(187, 255, 255)},
-        {Name = "PaleTurquoise", Color = Color3.fromRGB(175, 238, 238)},
-        {Name = "PaleTurquoise2", Color = Color3.fromRGB(174, 238, 238)},
-        {Name = "DarkSlateGray1", Color = Color3.fromRGB(151, 255, 255)},
-        {Name = "azure3", Color = Color3.fromRGB(193, 205, 205)},
-        {Name = "LightCyan3", Color = Color3.fromRGB(180, 205, 205)},
-        {Name = "DarkSlateGray2", Color = Color3.fromRGB(141, 238, 238)},
-        {Name = "PaleTurquoise3", Color = Color3.fromRGB(150, 205, 205)},
-        {Name = "DarkSlateGray3", Color = Color3.fromRGB(121, 205, 205)},
-        {Name = "azure4", Color = Color3.fromRGB(131, 139, 139)},
-        {Name = "LightCyan4", Color = Color3.fromRGB(122, 139, 139)},
-        {Name = "aqua", Color = Color3.fromRGB(0, 255, 255)},
-        {Name = "cyan", Color = Color3.fromRGB(0, 255, 255)},
-        {Name = "PaleTurquoise4", Color = Color3.fromRGB(102, 139, 139)},
-        {Name = "cyan2", Color = Color3.fromRGB(0, 238, 238)},
-        {Name = "DarkSlateGray4", Color = Color3.fromRGB(82, 139, 139)},
-        {Name = "cyan3", Color = Color3.fromRGB(0, 205, 205)},
-        {Name = "cyan4", Color = Color3.fromRGB(0, 139, 139)},
-        {Name = "DarkCyan", Color = Color3.fromRGB(0, 139, 139)},
-        {Name = "teal", Color = Color3.fromRGB(0, 128, 128)},
-        {Name = "DarkSlateGray", Color = Color3.fromRGB(47, 79, 79)},
-        {Name = "MediumTurquoise", Color = Color3.fromRGB(72, 209, 204)},
-        {Name = "LightSeaGreen", Color = Color3.fromRGB(32, 178, 170)},
-        {Name = "turquoise", Color = Color3.fromRGB(64, 224, 208)},
-        {Name = "aquamarine4", Color = Color3.fromRGB(69, 139, 116)},
-        {Name = "aquamarine", Color = Color3.fromRGB(127, 255, 212)},
-        {Name = "aquamarine2", Color = Color3.fromRGB(118, 238, 198)},
-        {Name = "aquamarine3", Color = Color3.fromRGB(102, 205, 170)},
-        {Name = "MediumAquamarine", Color = Color3.fromRGB(102, 205, 170)},
-        {Name = "MediumSpringGreen", Color = Color3.fromRGB(0, 250, 154)},
-        {Name = "MintCream", Color = Color3.fromRGB(245, 255, 250)},
-        {Name = "SpringGreen", Color = Color3.fromRGB(0, 255, 127)},
-        {Name = "SpringGreen2", Color = Color3.fromRGB(0, 238, 118)},
-        {Name = "SpringGreen3", Color = Color3.fromRGB(0, 205, 102)},
-        {Name = "SpringGreen4", Color = Color3.fromRGB(0, 139, 69)},
-        {Name = "MediumSeaGreen", Color = Color3.fromRGB(60, 179, 113)},
-        {Name = "SeaGreen", Color = Color3.fromRGB(46, 139, 87)},
-        {Name = "SeaGreen3", Color = Color3.fromRGB(67, 205, 128)},
-        {Name = "SeaGreen1", Color = Color3.fromRGB(84, 255, 159)},
-        {Name = "SeaGreen4", Color = Color3.fromRGB(46, 139, 87)},
-        {Name = "SeaGreen2", Color = Color3.fromRGB(78, 238, 148)},
-        {Name = "MediumForestGreen", Color = Color3.fromRGB(50, 129, 75)},
-        {Name = "honeydew", Color = Color3.fromRGB(240, 255, 240)},
-        {Name = "honeydew2", Color = Color3.fromRGB(224, 238, 224)},
-        {Name = "DarkSeaGreen1", Color = Color3.fromRGB(193, 255, 193)},
-        {Name = "DarkSeaGreen2", Color = Color3.fromRGB(180, 238, 180)},
-        {Name = "PaleGreen1", Color = Color3.fromRGB(154, 255, 154)},
-        {Name = "PaleGreen", Color = Color3.fromRGB(152, 251, 152)},
-        {Name = "honeydew3", Color = Color3.fromRGB(193, 205, 193)},
-        {Name = "LightGreen", Color = Color3.fromRGB(144, 238, 144)},
-        {Name = "PaleGreen2", Color = Color3.fromRGB(144, 238, 144)},
-        {Name = "DarkSeaGreen3", Color = Color3.fromRGB(155, 205, 155)},
-        {Name = "DarkSeaGreen", Color = Color3.fromRGB(143, 188, 143)},
-        {Name = "PaleGreen3", Color = Color3.fromRGB(124, 205, 124)},
-        {Name = "honeydew4", Color = Color3.fromRGB(131, 139, 131)},
-        {Name = "green1", Color = Color3.fromRGB(0, 255, 0)},
-        {Name = "lime", Color = Color3.fromRGB(0, 255, 0)},
-        {Name = "LimeGreen", Color = Color3.fromRGB(50, 205, 50)},
-        {Name = "DarkSeaGreen4", Color = Color3.fromRGB(105, 139, 105)},
-        {Name = "green2", Color = Color3.fromRGB(0, 238, 0)},
-        {Name = "PaleGreen4", Color = Color3.fromRGB(84, 139, 84)},
-        {Name = "green3", Color = Color3.fromRGB(0, 205, 0)},
-        {Name = "ForestGreen", Color = Color3.fromRGB(34, 139, 34)},
-        {Name = "green4", Color = Color3.fromRGB(0, 139, 0)},
-        {Name = "green", Color = Color3.fromRGB(0, 128, 0)},
-        {Name = "DarkGreen", Color = Color3.fromRGB(0, 100, 0)},
-        {Name = "LawnGreen", Color = Color3.fromRGB(124, 252, 0)},
-        {Name = "chartreuse", Color = Color3.fromRGB(127, 255, 0)},
-        {Name = "chartreuse2", Color = Color3.fromRGB(118, 238, 0)},
-        {Name = "chartreuse3", Color = Color3.fromRGB(102, 205, 0)},
-        {Name = "chartreuse4", Color = Color3.fromRGB(69, 139, 0)},
-        {Name = "GreenYellow", Color = Color3.fromRGB(173, 255, 47)},
-        {Name = "DarkOliveGreen3", Color = Color3.fromRGB(162, 205, 90)},
-        {Name = "DarkOliveGreen1", Color = Color3.fromRGB(202, 255, 112)},
-        {Name = "DarkOliveGreen2", Color = Color3.fromRGB(188, 238, 104)},
-        {Name = "DarkOliveGreen4", Color = Color3.fromRGB(110, 139, 61)},
-        {Name = "DarkOliveGreen", Color = Color3.fromRGB(85, 107, 47)},
-        {Name = "OliveDrab", Color = Color3.fromRGB(107, 142, 35)},
-        {Name = "OliveDrab1", Color = Color3.fromRGB(192, 255, 62)},
-        {Name = "OliveDrab2", Color = Color3.fromRGB(179, 238, 58)},
-        {Name = "OliveDrab3", Color = Color3.fromRGB(154, 205, 50)},
-        {Name = "YellowGreen", Color = Color3.fromRGB(154, 205, 50)},
-        {Name = "OliveDrab4", Color = Color3.fromRGB(105, 139, 34)},
-        {Name = "ivory", Color = Color3.fromRGB(255, 255, 240)},
-        {Name = "LightYellow", Color = Color3.fromRGB(255, 255, 224)},
-        {Name = "beige", Color = Color3.fromRGB(245, 245, 220)},
-        {Name = "ivory2", Color = Color3.fromRGB(238, 238, 224)},
-        {Name = "LightGoldenrodYellow", Color = Color3.fromRGB(250, 250, 210)},
-        {Name = "LightYellow2", Color = Color3.fromRGB(238, 238, 209)},
-        {Name = "ivory3", Color = Color3.fromRGB(205, 205, 193)},
-        {Name = "LightYellow3", Color = Color3.fromRGB(205, 205, 180)},
-        {Name = "ivory4", Color = Color3.fromRGB(139, 139, 131)},
-        {Name = "LightYellow4", Color = Color3.fromRGB(139, 139, 122)},
-        {Name = "yellow", Color = Color3.fromRGB(255, 255, 0)},
-        {Name = "yellow2", Color = Color3.fromRGB(238, 238, 0)},
-        {Name = "yellow3", Color = Color3.fromRGB(205, 205, 0)},
-        {Name = "yellow4", Color = Color3.fromRGB(139, 139, 0)},
-        {Name = "olive", Color = Color3.fromRGB(128, 128, 0)},
-        {Name = "DarkKhaki", Color = Color3.fromRGB(189, 183, 107)},
-        {Name = "khaki2", Color = Color3.fromRGB(238, 230, 133)},
-        {Name = "LemonChiffon4", Color = Color3.fromRGB(139, 137, 112)},
-        {Name = "khaki1", Color = Color3.fromRGB(255, 246, 143)},
-        {Name = "khaki3", Color = Color3.fromRGB(205, 198, 115)},
-        {Name = "khaki4", Color = Color3.fromRGB(139, 134, 78)},
-        {Name = "PaleGoldenrod", Color = Color3.fromRGB(238, 232, 170)},
-        {Name = "LemonChiffon", Color = Color3.fromRGB(255, 250, 205)},
-        {Name = "khaki", Color = Color3.fromRGB(240, 230, 140)},
-        {Name = "LemonChiffon3", Color = Color3.fromRGB(205, 201, 165)},
-        {Name = "LemonChiffon2", Color = Color3.fromRGB(238, 233, 191)},
-        {Name = "MediumGoldenRod", Color = Color3.fromRGB(209, 193, 102)},
-        {Name = "cornsilk4", Color = Color3.fromRGB(139, 136, 120)},
-        {Name = "gold", Color = Color3.fromRGB(255, 215, 0)},
-        {Name = "gold2", Color = Color3.fromRGB(238, 201, 0)},
-        {Name = "gold3", Color = Color3.fromRGB(205, 173, 0)},
-        {Name = "gold4", Color = Color3.fromRGB(139, 117, 0)},
-        {Name = "LightGoldenrod", Color = Color3.fromRGB(238, 221, 130)},
-        {Name = "LightGoldenrod4", Color = Color3.fromRGB(139, 129, 76)},
-        {Name = "LightGoldenrod1", Color = Color3.fromRGB(255, 236, 139)},
-        {Name = "LightGoldenrod3", Color = Color3.fromRGB(205, 190, 112)},
-        {Name = "LightGoldenrod2", Color = Color3.fromRGB(238, 220, 130)},
-        {Name = "cornsilk3", Color = Color3.fromRGB(205, 200, 177)},
-        {Name = "cornsilk2", Color = Color3.fromRGB(238, 232, 205)},
-        {Name = "cornsilk", Color = Color3.fromRGB(255, 248, 220)},
-        {Name = "goldenrod", Color = Color3.fromRGB(218, 165, 32)},
-        {Name = "goldenrod1", Color = Color3.fromRGB(255, 193, 37)},
-        {Name = "goldenrod2", Color = Color3.fromRGB(238, 180, 34)},
-        {Name = "goldenrod3", Color = Color3.fromRGB(205, 155, 29)},
-        {Name = "goldenrod4", Color = Color3.fromRGB(139, 105, 20)},
-        {Name = "DarkGoldenrod", Color = Color3.fromRGB(184, 134, 11)},
-        {Name = "DarkGoldenrod1", Color = Color3.fromRGB(255, 185, 15)},
-        {Name = "DarkGoldenrod2", Color = Color3.fromRGB(238, 173, 14)},
-        {Name = "DarkGoldenrod3", Color = Color3.fromRGB(205, 149, 12)},
-        {Name = "DarkGoldenrod4", Color = Color3.fromRGB(139, 101, 8)},
-        {Name = "FloralWhite", Color = Color3.fromRGB(255, 250, 240)},
-        {Name = "wheat2", Color = Color3.fromRGB(238, 216, 174)},
-        {Name = "OldLace", Color = Color3.fromRGB(253, 245, 230)},
-        {Name = "wheat", Color = Color3.fromRGB(245, 222, 179)},
-        {Name = "wheat1", Color = Color3.fromRGB(255, 231, 186)},
-        {Name = "wheat3", Color = Color3.fromRGB(205, 186, 150)},
-        {Name = "orange", Color = Color3.fromRGB(255, 165, 0)},
-        {Name = "orange2", Color = Color3.fromRGB(238, 154, 0)},
-        {Name = "orange3", Color = Color3.fromRGB(205, 133, 0)},
-        {Name = "orange4", Color = Color3.fromRGB(139, 90, 0)},
-        {Name = "wheat4", Color = Color3.fromRGB(139, 126, 102)},
-        {Name = "moccasin", Color = Color3.fromRGB(255, 228, 181)},
-        {Name = "PapayaWhip", Color = Color3.fromRGB(255, 239, 213)},
-        {Name = "NavajoWhite3", Color = Color3.fromRGB(205, 179, 139)},
-        {Name = "BlanchedAlmond", Color = Color3.fromRGB(255, 235, 205)},
-        {Name = "NavajoWhite", Color = Color3.fromRGB(255, 222, 173)},
-        {Name = "NavajoWhite2", Color = Color3.fromRGB(238, 207, 161)},
-        {Name = "NavajoWhite4", Color = Color3.fromRGB(139, 121, 94)},
-        {Name = "AntiqueWhite4", Color = Color3.fromRGB(139, 131, 120)},
-        {Name = "AntiqueWhite", Color = Color3.fromRGB(250, 235, 215)},
-        {Name = "tan", Color = Color3.fromRGB(210, 180, 140)},
-        {Name = "bisque4", Color = Color3.fromRGB(139, 125, 107)},
-        {Name = "burlywood", Color = Color3.fromRGB(222, 184, 135)},
-        {Name = "AntiqueWhite2", Color = Color3.fromRGB(238, 223, 204)},
-        {Name = "burlywood1", Color = Color3.fromRGB(255, 211, 155)},
-        {Name = "burlywood3", Color = Color3.fromRGB(205, 170, 125)},
-        {Name = "burlywood2", Color = Color3.fromRGB(238, 197, 145)},
-        {Name = "AntiqueWhite1", Color = Color3.fromRGB(255, 239, 219)},
-        {Name = "burlywood4", Color = Color3.fromRGB(139, 115, 85)},
-        {Name = "AntiqueWhite3", Color = Color3.fromRGB(205, 192, 176)},
-        {Name = "DarkOrange", Color = Color3.fromRGB(255, 140, 0)},
-        {Name = "bisque2", Color = Color3.fromRGB(238, 213, 183)},
-        {Name = "bisque", Color = Color3.fromRGB(255, 228, 196)},
-        {Name = "bisque3", Color = Color3.fromRGB(205, 183, 158)},
-        {Name = "DarkOrange1", Color = Color3.fromRGB(255, 127, 0)},
-        {Name = "linen", Color = Color3.fromRGB(250, 240, 230)},
-        {Name = "DarkOrange2", Color = Color3.fromRGB(238, 118, 0)},
-        {Name = "DarkOrange3", Color = Color3.fromRGB(205, 102, 0)},
-        {Name = "DarkOrange4", Color = Color3.fromRGB(139, 69, 0)},
-        {Name = "peru", Color = Color3.fromRGB(205, 133, 63)},
-        {Name = "tan1", Color = Color3.fromRGB(255, 165, 79)},
-        {Name = "tan2", Color = Color3.fromRGB(238, 154, 73)},
-        {Name = "tan3", Color = Color3.fromRGB(205, 133, 63)},
-        {Name = "tan4", Color = Color3.fromRGB(139, 90, 43)},
-        {Name = "PeachPuff", Color = Color3.fromRGB(255, 218, 185)},
-        {Name = "PeachPuff4", Color = Color3.fromRGB(139, 119, 101)},
-        {Name = "PeachPuff2", Color = Color3.fromRGB(238, 203, 173)},
-        {Name = "PeachPuff3", Color = Color3.fromRGB(205, 175, 149)},
-        {Name = "SandyBrown", Color = Color3.fromRGB(244, 164, 96)},
-        {Name = "seashell4", Color = Color3.fromRGB(139, 134, 130)},
-        {Name = "seashell2", Color = Color3.fromRGB(238, 229, 222)},
-        {Name = "seashell3", Color = Color3.fromRGB(205, 197, 191)},
-        {Name = "chocolate", Color = Color3.fromRGB(210, 105, 30)},
-        {Name = "chocolate1", Color = Color3.fromRGB(255, 127, 36)},
-        {Name = "chocolate2", Color = Color3.fromRGB(238, 118, 33)},
-        {Name = "chocolate3", Color = Color3.fromRGB(205, 102, 29)},
-        {Name = "chocolate4", Color = Color3.fromRGB(139, 69, 19)},
-        {Name = "SaddleBrown", Color = Color3.fromRGB(139, 69, 19)},
-        {Name = "seashell", Color = Color3.fromRGB(255, 245, 238)},
-        {Name = "sienna4", Color = Color3.fromRGB(139, 71, 38)},
-        {Name = "sienna", Color = Color3.fromRGB(160, 82, 45)},
-        {Name = "sienna1", Color = Color3.fromRGB(255, 130, 71)},
-        {Name = "sienna2", Color = Color3.fromRGB(238, 121, 66)},
-        {Name = "sienna3", Color = Color3.fromRGB(205, 104, 57)},
-        {Name = "LightSalmon3", Color = Color3.fromRGB(205, 129, 98)},
-        {Name = "LightSalmon", Color = Color3.fromRGB(255, 160, 122)},
-        {Name = "LightSalmon4", Color = Color3.fromRGB(139, 87, 66)},
-        {Name = "LightSalmon2", Color = Color3.fromRGB(238, 149, 114)},
-        {Name = "coral", Color = Color3.fromRGB(255, 127, 80)},
-        {Name = "OrangeRed", Color = Color3.fromRGB(255, 69, 0)},
-        {Name = "OrangeRed2", Color = Color3.fromRGB(238, 64, 0)},
-        {Name = "OrangeRed3", Color = Color3.fromRGB(205, 55, 0)},
-        {Name = "OrangeRed4", Color = Color3.fromRGB(139, 37, 0)},
-        {Name = "DarkSalmon", Color = Color3.fromRGB(233, 150, 122)},
-        {Name = "salmon1", Color = Color3.fromRGB(255, 140, 105)},
-        {Name = "salmon2", Color = Color3.fromRGB(238, 130, 98)},
-        {Name = "salmon3", Color = Color3.fromRGB(205, 112, 84)},
-        {Name = "salmon4", Color = Color3.fromRGB(139, 76, 57)},
-        {Name = "coral1", Color = Color3.fromRGB(255, 114, 86)},
-        {Name = "coral2", Color = Color3.fromRGB(238, 106, 80)},
-        {Name = "coral3", Color = Color3.fromRGB(205, 91, 69)},
-        {Name = "coral4", Color = Color3.fromRGB(139, 62, 47)},
-        {Name = "tomato4", Color = Color3.fromRGB(139, 54, 38)},
-        {Name = "tomato", Color = Color3.fromRGB(255, 99, 71)},
-        {Name = "tomato2", Color = Color3.fromRGB(238, 92, 66)},
-        {Name = "tomato3", Color = Color3.fromRGB(205, 79, 57)},
-        {Name = "MistyRose4", Color = Color3.fromRGB(139, 125, 123)},
-        {Name = "MistyRose2", Color = Color3.fromRGB(238, 213, 210)},
-        {Name = "MistyRose", Color = Color3.fromRGB(255, 228, 225)},
-        {Name = "salmon", Color = Color3.fromRGB(250, 128, 114)},
-        {Name = "MistyRose3", Color = Color3.fromRGB(205, 183, 181)},
-        {Name = "white", Color = Color3.fromRGB(255, 255, 255)},
-        {Name = "gray99", Color = Color3.fromRGB(252, 252, 252)},
-        {Name = "gray98", Color = Color3.fromRGB(250, 250, 250)},
-        {Name = "gray97", Color = Color3.fromRGB(247, 247, 247)},
-        {Name = "gray96", Color = Color3.fromRGB(245, 245, 245)},
-        {Name = "WhiteSmoke", Color = Color3.fromRGB(245, 245, 245)},
-        {Name = "gray95", Color = Color3.fromRGB(242, 242, 242)},
-        {Name = "gray94", Color = Color3.fromRGB(240, 240, 240)},
-        {Name = "gray93", Color = Color3.fromRGB(237, 237, 237)},
-        {Name = "gray92", Color = Color3.fromRGB(235, 235, 235)},
-        {Name = "gray91", Color = Color3.fromRGB(232, 232, 232)},
-        {Name = "gray90", Color = Color3.fromRGB(229, 229, 229)},
-        {Name = "gray89", Color = Color3.fromRGB(227, 227, 227)},
-        {Name = "gray88", Color = Color3.fromRGB(224, 224, 224)},
-        {Name = "gray87", Color = Color3.fromRGB(222, 222, 222)},
-        {Name = "gainsboro", Color = Color3.fromRGB(220, 220, 220)},
-        {Name = "gray86", Color = Color3.fromRGB(219, 219, 219)},
-        {Name = "gray85", Color = Color3.fromRGB(217, 217, 217)},
-        {Name = "gray84", Color = Color3.fromRGB(214, 214, 214)},
-        {Name = "gray83", Color = Color3.fromRGB(212, 212, 212)},
-        {Name = "LightGray", Color = Color3.fromRGB(211, 211, 211)},
-        {Name = "gray82", Color = Color3.fromRGB(209, 209, 209)},
-        {Name = "gray81", Color = Color3.fromRGB(207, 207, 207)},
-        {Name = "gray80", Color = Color3.fromRGB(204, 204, 204)},
-        {Name = "gray79", Color = Color3.fromRGB(201, 201, 201)},
-        {Name = "gray78", Color = Color3.fromRGB(199, 199, 199)},
-        {Name = "gray77", Color = Color3.fromRGB(196, 196, 196)},
-        {Name = "gray76", Color = Color3.fromRGB(194, 194, 194)},
-        {Name = "silver", Color = Color3.fromRGB(192, 192, 192)},
-        {Name = "gray75", Color = Color3.fromRGB(191, 191, 191)},
-        {Name = "gray74", Color = Color3.fromRGB(189, 189, 189)},
-        {Name = "gray73", Color = Color3.fromRGB(186, 186, 186)},
-        {Name = "gray72", Color = Color3.fromRGB(184, 184, 184)},
-        {Name = "gray71", Color = Color3.fromRGB(181, 181, 181)},
-        {Name = "gray70", Color = Color3.fromRGB(179, 179, 179)},
-        {Name = "gray69", Color = Color3.fromRGB(176, 176, 176)},
-        {Name = "gray68", Color = Color3.fromRGB(173, 173, 173)},
-        {Name = "gray67", Color = Color3.fromRGB(171, 171, 171)},
-        {Name = "DarkGray", Color = Color3.fromRGB(169, 169, 169)},
-        {Name = "gray66", Color = Color3.fromRGB(168, 168, 168)},
-        {Name = "gray65", Color = Color3.fromRGB(166, 166, 166)},
-        {Name = "gray64", Color = Color3.fromRGB(163, 163, 163)},
-        {Name = "gray63", Color = Color3.fromRGB(161, 161, 161)},
-        {Name = "gray62", Color = Color3.fromRGB(158, 158, 158)},
-        {Name = "gray61", Color = Color3.fromRGB(156, 156, 156)},
-        {Name = "gray60", Color = Color3.fromRGB(153, 153, 153)},
-        {Name = "gray59", Color = Color3.fromRGB(150, 150, 150)},
-        {Name = "gray58", Color = Color3.fromRGB(148, 148, 148)},
-        {Name = "gray57", Color = Color3.fromRGB(145, 145, 145)},
-        {Name = "gray56", Color = Color3.fromRGB(143, 143, 143)},
-        {Name = "gray55", Color = Color3.fromRGB(140, 140, 140)},
-        {Name = "gray54", Color = Color3.fromRGB(138, 138, 138)},
-        {Name = "gray53", Color = Color3.fromRGB(135, 135, 135)},
-        {Name = "gray52", Color = Color3.fromRGB(133, 133, 133)},
-        {Name = "gray51", Color = Color3.fromRGB(130, 130, 130)},
-        {Name = "fractal", Color = Color3.fromRGB(128, 128, 128)},
-        {Name = "gray50", Color = Color3.fromRGB(127, 127, 127)},
-        {Name = "gray", Color = Color3.fromRGB(126, 126, 126)},
-        {Name = "gray49", Color = Color3.fromRGB(125, 125, 125)},
-        {Name = "gray48", Color = Color3.fromRGB(122, 122, 122)},
-        {Name = "gray47", Color = Color3.fromRGB(120, 120, 120)},
-        {Name = "gray46", Color = Color3.fromRGB(117, 117, 117)},
-        {Name = "gray45", Color = Color3.fromRGB(115, 115, 115)},
-        {Name = "gray44", Color = Color3.fromRGB(112, 112, 112)},
-        {Name = "gray43", Color = Color3.fromRGB(110, 110, 110)},
-        {Name = "gray42", Color = Color3.fromRGB(107, 107, 107)},
-        {Name = "DimGray", Color = Color3.fromRGB(105, 105, 105)},
-        {Name = "gray40", Color = Color3.fromRGB(102, 102, 102)},
-        {Name = "gray39", Color = Color3.fromRGB(99, 99, 99)},
-        {Name = "gray38", Color = Color3.fromRGB(97, 97, 97)},
-        {Name = "gray37", Color = Color3.fromRGB(94, 94, 94)},
-        {Name = "gray36", Color = Color3.fromRGB(92, 92, 92)},
-        {Name = "gray35", Color = Color3.fromRGB(89, 89, 89)},
-        {Name = "gray34", Color = Color3.fromRGB(87, 87, 87)},
-        {Name = "gray33", Color = Color3.fromRGB(84, 84, 84)},
-        {Name = "gray32", Color = Color3.fromRGB(82, 82, 82)},
-        {Name = "gray31", Color = Color3.fromRGB(79, 79, 79)},
-        {Name = "gray30", Color = Color3.fromRGB(77, 77, 77)},
-        {Name = "gray29", Color = Color3.fromRGB(74, 74, 74)},
-        {Name = "gray28", Color = Color3.fromRGB(71, 71, 71)},
-        {Name = "gray27", Color = Color3.fromRGB(69, 69, 69)},
-        {Name = "gray26", Color = Color3.fromRGB(66, 66, 66)},
-        {Name = "gray25", Color = Color3.fromRGB(64, 64, 64)},
-        {Name = "gray24", Color = Color3.fromRGB(61, 61, 61)},
-        {Name = "gray23", Color = Color3.fromRGB(59, 59, 59)},
-        {Name = "gray22", Color = Color3.fromRGB(56, 56, 56)},
-        {Name = "gray21", Color = Color3.fromRGB(54, 54, 54)},
-        {Name = "gray20", Color = Color3.fromRGB(51, 51, 51)},
-        {Name = "gray19", Color = Color3.fromRGB(48, 48, 48)},
-        {Name = "gray18", Color = Color3.fromRGB(46, 46, 46)},
-        {Name = "gray17", Color = Color3.fromRGB(43, 43, 43)},
-        {Name = "gray16", Color = Color3.fromRGB(41, 41, 41)},
-        {Name = "gray15", Color = Color3.fromRGB(38, 38, 38)},
-        {Name = "gray14", Color = Color3.fromRGB(36, 36, 36)},
-        {Name = "gray13", Color = Color3.fromRGB(33, 33, 33)},
-        {Name = "gray12", Color = Color3.fromRGB(31, 31, 31)},
-        {Name = "gray11", Color = Color3.fromRGB(28, 28, 28)},
-        {Name = "gray10", Color = Color3.fromRGB(26, 26, 26)},
-        {Name = "gray9", Color = Color3.fromRGB(23, 23, 23)},
-        {Name = "gray8", Color = Color3.fromRGB(20, 20, 20)},
-        {Name = "gray7", Color = Color3.fromRGB(18, 18, 18)},
-        {Name = "gray6", Color = Color3.fromRGB(15, 15, 15)},
-        {Name = "gray5", Color = Color3.fromRGB(13, 13, 13)},
-        {Name = "gray4", Color = Color3.fromRGB(10, 10, 10)},
-        {Name = "gray3", Color = Color3.fromRGB(8, 8, 8)},
-        {Name = "gray2", Color = Color3.fromRGB(5, 5, 5)},
-        {Name = "gray1", Color = Color3.fromRGB(3, 3, 3)},
-        {Name = "black", Color = Color3.fromRGB(0, 0, 0)},
-    }
+    local colorWheelFrame = Instance.new("Frame")
+    colorWheelFrame.Name = "ColorWheelFrame"
+    colorWheelFrame.Size = UDim2.new(1, 0, 1, 0) -- Takes full panel size
+    colorWheelFrame.Position = UDim2.new(0, 0, 0, 0)
+    colorWheelFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35) -- Slightly different bg
+    colorWheelFrame.BorderSizePixel = 0
+    colorWheelFrame.BackgroundTransparency = 0
+    colorWheelFrame.Visible = false -- Hidden by default
+    colorWheelFrame.ZIndex = 4 -- Above settingsPad
+    colorWheelFrame.Parent = SettingsPanel
     
-    -- Helper function to get contrasting text color
-    local function getContrastingTextColor(color)
-        -- Using luminance formula
-        local luminance = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B)
-        if luminance > 0.5 then
-            return Color3.new(0, 0, 0) -- Black text for light colors
-        else
-            return Color3.new(1, 1, 1) -- White text for dark colors
-        end
-    end
+    local colorWheelLayout = Instance.new("UIListLayout")
+	colorWheelLayout.Padding = UDim.new(0, 8)
+	colorWheelLayout.FillDirection = Enum.FillDirection.Vertical
+	colorWheelLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	colorWheelLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    colorWheelLayout.Padding = UDim.new(0, 15) -- Add padding
+	colorWheelLayout.Parent = colorWheelFrame
     
-    -- Function to apply the theme
-    local function ApplyTheme(newColor)
-        local darkerColor = newColor:Lerp(Color3.new(0,0,0), 0.3)
-        local panelColor = newColor:Lerp(Color3.new(0,0,0), 0.1)
-        local buttonColor = newColor:Lerp(Color3.new(0,0,0), 0.2)
-        local mainButtonColor = newColor:Lerp(Color3.new(0.1, 0.1, 0.1), 0.4)
-        local colorListBg = panelColor:Lerp(Color3.new(0,0,0), 0.1) -- Slightly darker for the color list bg
-        
-        -- Get contrasting text color
-        local textColor = getContrastingTextColor(newColor)
-        local darkTextColor = getContrastingTextColor(darkerColor)
-        
-        -- Update global colors table
-        COLORS.Main = newColor
-        COLORS.TitleBar = darkerColor
-        COLORS.Text = darkTextColor -- Update main text color based on title bar
-        
-        -- Apply to main frames
-        TweenService:Create(MainFrame, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
-        TweenService:Create(Content, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
-        TweenService:Create(TitleBar, TWEEN_INFO, {BackgroundColor3 = darkerColor}):Play()
-        
-        -- Apply to text
-        TweenService:Create(Title, TWEEN_INFO, {TextColor3 = darkTextColor}):Play()
-        TweenService:Create(Label, TWEEN_INFO, {TextColor3 = textColor}):Play()
+    -- Back button for Color Wheel view
+    local colorWheelBackBtn = Instance.new("TextButton")
+    colorWheelBackBtn.Name = "ColorWheelBackButton"
+    colorWheelBackBtn.Size = UDim2.new(0, 220, 0, 36)
+    colorWheelBackBtn.BackgroundColor3 = COLORS.TitleBar
+    colorWheelBackBtn.TextColor3 = COLORS.Text
+    colorWheelBackBtn.Font = Enum.Font.SourceSansBold
+    colorWheelBackBtn.TextSize = 14
+    colorWheelBackBtn.Text = "← Back to Settings"
+    colorWheelBackBtn.LayoutOrder = 0 -- At the top
+    colorWheelBackBtn.Parent = colorWheelFrame
+    Instance.new("UICorner", colorWheelBackBtn).CornerRadius = UDim.new(0, 6)
+    table.insert(guiElements, colorWheelBackBtn) -- Add to fade list
+    
+    -- Create the color wheel ImageButton
+    local wheel = Instance.new("ImageButton")
+    wheel.Name = "ColorWheelImage"
+    wheel.Size = UDim2.new(0, 150, 0, 150) -- Keep size moderate
+    -- wheel.Position = UDim2.new(0.5, -75, 0, 50) -- Center horizontally, place below back button
+    wheel.Image = "rbxassetid://1003599924" -- Color wheel image ID
+    wheel.BackgroundColor3 = Color3.new(1,1,1) -- Set background to white initially
+    wheel.BackgroundTransparency = 1 -- Make background transparent if image has transparency
+    wheel.LayoutOrder = 1
+    wheel.Parent = colorWheelFrame
+    table.insert(guiElements, wheel) -- Add to fade list
 
-        -- Apply to panels
-        TweenService:Create(slidePanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
-        TweenService:Create(FunPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
-        TweenService:Create(SettingsPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
+    local selectedColor = COLORS.Main -- Initialize with current main color
+
+    -- Function to get color from wheel position (HSV approximation)
+    local function getColorFromWheel(x, y)
+        -- Clamp coordinates within the wheel bounds
+        local radius = wheel.AbsoluteSize.X / 2
+        local centerX = radius
+        local centerY = radius
+        local dx = x - centerX
+        local dy = y - centerY
+        local distSq = dx*dx + dy*dy
         
-        -- Apply to main buttons
-        TweenService:Create(candyLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
-        TweenService:Create(funLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
-        TweenService:Create(settingsLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+        if distSq > radius * radius then 
+            -- Outside the circle, clamp to the edge
+            local angle = math.atan2(dy, dx)
+            x = centerX + radius * math.cos(angle)
+            y = centerY + radius * math.sin(angle)
+        end
+
+        -- Convert clamped x,y position on wheel to Color3 (normalized 0-1) using HSV
+        -- Calculate Hue based on angle
+        local angle = math.atan2(y - centerY, x - centerX)
+        local hue = (angle / (2 * math.pi)) % 1 -- Normalize angle to 0-1
+        if hue < 0 then hue = hue + 1 end
         
-        -- Apply to panel back buttons
-        local candyBackBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChildOfClass("TextButton")
-        local funBackBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChildOfClass("TextButton")
-        local colorListBackBtn = SettingsPanel and SettingsPanel:FindFirstChild("ColorListFrame") and SettingsPanel.ColorListFrame:FindFirstChild("ColorListBackButton") -- Find color back button
+        -- Calculate Saturation based on distance from center
+        local saturation = math.sqrt(distSq) / radius
+        saturation = math.clamp(saturation, 0, 1)
+
+        -- Keep Value fixed at 1 for a standard wheel (or adjust if needed)
+        local value = 1 
         
-        if candyBackBtn then TweenService:Create(candyBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
-        if funBackBtn then TweenService:Create(funBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
-        TweenService:Create(settingsBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play()
-        TweenService:Create(colorThemeBtn, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
-        if colorListBackBtn then TweenService:Create(colorListBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end -- Update color list back button
-        
-        -- Update Candy panel buttons
-        local startBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChild("Start Auto-Farm")
-        if startBtn then TweenService:Create(startBtn, TWEEN_INFO, {BackgroundColor3 = buttonColor, TextColor3 = getContrastingTextColor(buttonColor)}):Play() end
-        
-        -- Update Fun panel buttons
-        local stealBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChild("Start Stealing Brainrots")
-        if stealBtn then
-            -- Only update color if inactive
-            if not BrainrotStealer.IsRunning() then
-                COLORS.ButtonBrainrotInactive = buttonColor:Lerp(Color3.new(0,0,0), 0.2)
-                TweenService:Create(stealBtn, TWEEN_INFO, {BackgroundColor3 = COLORS.ButtonBrainrotInactive, TextColor3 = getContrastingTextColor(COLORS.ButtonBrainrotInactive)}):Play()
+        return Color3.fromHSV(hue, saturation, value)
+    end
+
+    -- Mouse interaction for color wheel
+    wheel.MouseButton1Down:Connect(function()
+        local mouse = player:GetMouse() -- Get mouse service relative to player
+        local moveConn
+        local upConn
+
+        local function updateColor()
+             pcall(function() -- Wrap in pcall for safety during mouse movements
+                local mousePos = UserInputService:GetMouseLocation()
+                local wheelPos = wheel.AbsolutePosition
+                -- Calculate position relative to the wheel's top-left corner
+                local colorX = mousePos.X - wheelPos.X
+                local colorY = mousePos.Y - wheelPos.Y
+                
+                -- Only update if the mouse is roughly over the wheel area
+                if colorX >= 0 and colorX <= wheel.AbsoluteSize.X and colorY >= 0 and colorY <= wheel.AbsoluteSize.Y then
+                    selectedColor = getColorFromWheel(colorX, colorY)
+                    ApplyTheme(selectedColor) -- Use the main ApplyTheme function
+                end
+            end)
+        end
+
+        -- Initial color update on click
+        updateColor()
+
+        moveConn = UserInputService.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement then
+                updateColor()
             end
-        end
-        
-        -- Update color list frame background
-        local colorListFrame = SettingsPanel and SettingsPanel:FindFirstChild("ColorListFrame")
-        if colorListFrame then TweenService:Create(colorListFrame, TWEEN_INFO, {BackgroundColor3 = colorListBg}):Play() end
-    end
-    
-    -- Create the scrolling frame for colors
-    local colorListFrame = Instance.new("ScrollingFrame")
-    colorListFrame.Name = "ColorListFrame"
-    colorListFrame.Size = UDim2.new(1, 0, 1, 0)
-    colorListFrame.Position = UDim2.new(0, 0, 0, 0)
-    colorListFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
-    colorListFrame.BorderSizePixel = 0
-    colorListFrame.BackgroundTransparency = 0
-    colorListFrame.CanvasSize = UDim2.new(0, 0, 0, 0) -- Will be set by layout
-    colorListFrame.ScrollBarThickness = 6
-    colorListFrame.Visible = false -- Hidden by default
-    colorListFrame.ZIndex = 5 -- Ensure it draws on top of settingsPad elements
-    colorListFrame.Parent = SettingsPanel
-    
-    local colorListLayout = Instance.new("UIListLayout")
-    colorListLayout.Padding = UDim.new(0, 5)
-    colorListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    colorListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    colorListLayout.Parent = colorListFrame
-    
-    -- Create the "Back" button for the color list
-    local colorListBackBtn = Instance.new("TextButton")
-    colorListBackBtn.Name = "ColorListBackButton"
-    colorListBackBtn.Size = UDim2.new(0, 220, 0, 36)
-    colorListBackBtn.BackgroundColor3 = COLORS.TitleBar
-    colorListBackBtn.TextColor3 = COLORS.Text
-    colorListBackBtn.Font = Enum.Font.SourceSansBold
-    colorListBackBtn.TextSize = 14
-    colorListBackBtn.Text = "← Back to Settings"
-    colorListBackBtn.LayoutOrder = 0 -- At the top
-    colorListBackBtn.Parent = colorListFrame
-    Instance.new("UICorner", colorListBackBtn).CornerRadius = UDim.new(0, 6)
-    table.insert(guiElements, colorListBackBtn) -- Add to fade list
-
-    -- Populate the color list
-    for _, theme in ipairs(ColorThemes) do
-        local colorButton = Instance.new("TextButton")
-        colorButton.Name = theme.Name
-        colorButton.Size = UDim2.new(0, 220, 0, 30)
-        colorButton.BackgroundColor3 = theme.Color
-        colorButton.TextColor3 = getContrastingTextColor(theme.Color)
-        colorButton.Font = Enum.Font.SourceSans
-        colorButton.TextSize = 14
-        colorButton.Text = theme.Name
-        colorButton.LayoutOrder = 1
-        colorButton.Parent = colorListFrame
-        Instance.new("UICorner", colorButton).CornerRadius = UDim.new(0, 6)
-        
-        colorButton.MouseButton1Click:Connect(function()
-            ApplyTheme(theme.Color)
         end)
-    end
+        
+        upConn = UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                if moveConn then moveConn:Disconnect() end
+                if upConn then upConn:Disconnect() end
+                moveConn = nil
+                upConn = nil
+            end
+        end)
+    end)
     
-    -- Add padding at the bottom
-    local bottomPadding = Instance.new("Frame")
-    bottomPadding.Size = UDim2.new(1, 0, 0, 10)
-    bottomPadding.BackgroundTransparency = 1
-    bottomPadding.LayoutOrder = 2
-    bottomPadding.Parent = colorListFrame
+    -- ===================================================
+    -- Settings Panel Wiring
+    -- ===================================================
 
-	-- Wire up main launcher and back button
+	-- Wire up main launcher and settings back button
 	settingsLauncher.MouseButton1Click:Connect(function() 
 		if settingsPanelOpen then
 			closeSettingsPanel()
-            -- Also ensure color list is hidden if panel is closed
-            colorListFrame.Visible = false
-            settingsBackBtn.Visible = true
-            colorThemeBtn.Visible = true
 		else
 			openSettingsPanel()
+            -- Ensure main settings view is visible when opening (redundant with openSettingsPanel now, but safe)
+            -- settingsPad.Visible = true 
+            -- colorWheelFrame.Visible = false
 		end
 	end)
 
 	settingsBackBtn.MouseButton1Click:Connect(closeSettingsPanel) 
     
-    -- Wire up color theme panel toggling
+    -- Wire up color theme button to show color wheel
     colorThemeBtn.MouseButton1Click:Connect(function()
-        -- Show color list, hide settings main buttons
-        colorListFrame.Visible = true
-        settingsBackBtn.Visible = false
-        colorThemeBtn.Visible = false
+        settingsPad.Visible = false
+        colorWheelFrame.Visible = true
     end)
     
-    colorListBackBtn.MouseButton1Click:Connect(function()
-        -- Hide color list, show settings main buttons
-        colorListFrame.Visible = false
-        settingsBackBtn.Visible = true
-        colorThemeBtn.Visible = true
+    -- Wire up color wheel back button
+    colorWheelBackBtn.MouseButton1Click:Connect(function()
+        colorWheelFrame.Visible = false
+        settingsPad.Visible = true
     end)
 
 	-- Keep SettingsPanel sized correctly if MainFrame resizes
@@ -2068,6 +1626,6 @@ do
 			-- If it's open, just maintain the full-size-minus-title-bar
             SettingsPanel.Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
 		end
+        -- Adjust color wheel position/size if needed on resize (using layout should handle this)
 	end)
 end
-
