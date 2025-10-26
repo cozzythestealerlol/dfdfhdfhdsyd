@@ -1,0 +1,2073 @@
+--[[ 
+    Title: Dupe Tools + Candy Auto-Farm (Integrated & Robust)
+    Description: Dupe Tools window (draggable, rounded, animated) with integrated Candy Auto-Farm panel and Fun / Miscellaneous panel. 
+    Resilient against player resets.
+]]
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local coreGui = game:GetService("StarterGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+if not player then return end
+
+local PlayerGui = player:WaitForChild("PlayerGui")
+
+-- Disable default core GUIs
+pcall(function() coreGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false) end)
+
+-- =======================================================================================
+-- GLOBAL CHARACTER HELPER (Robust against resets)
+-- =======================================================================================
+local function waitForCharacter()
+    -- This function ensures we always retrieve the latest character and its parts, 
+    -- waiting for the character to load if it's nil (i.e., during a respawn).
+    local char = player.Character or player.CharacterAdded:Wait()
+    local hrpPart = char:WaitForChild("HumanoidRootPart", 5)
+    local humanoidInst = char:FindFirstChildOfClass("Humanoid")
+    return char, hrpPart, humanoidInst
+end
+
+
+--// CONFIGURATION
+local WINDOW_NAME = "Dupe Tools"
+local INITIAL_WIDTH = 150 
+local FINAL_SIZE = UDim2.new(0.25, 0, 0.35, 0)
+local DEFAULT_SIZE = UDim2.new(0.25, 0, 0.35, 0) -- Stored default size
+local TITLE_BAR_HEIGHT = 30
+local BUTTON_SIZE = UDim2.new(0, 12, 0, 12)
+local BUTTON_MARGIN = 8
+local BUTTON_SPACING = 6
+local CORNER_RADIUS = 10
+local TRANSPARENCY = 0.3 -- slightly translucent
+
+local COLORS = {
+	Main = Color3.fromRGB(2, 13, 33),
+	TitleBar = Color3.fromRGB(12, 23, 50),
+	Text = Color3.new(1, 1, 1),
+	ButtonClose = Color3.fromRGB(255, 95, 86),
+	ButtonMinimize = Color3.fromRGB(255, 189, 46),
+	ButtonOther = Color3.fromRGB(39, 205, 64),
+    ButtonBrainrotActive = Color3.fromRGB(120, 0, 0), -- Dark Red
+    ButtonBrainrotInactive = Color3.fromRGB(30, 30, 30), -- Dark Gray/Black
+}
+
+local TWEEN_INFO = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+--// GUI STATE FOR FULL-SCREEN TOGGLE
+local fullScreen = false
+local minimized = false
+local debounce = false
+local originalSize = DEFAULT_SIZE
+local originalPosition = UDim2.new(0.5, 0, 0.5, 0) 
+
+-- =======================================================================================
+-- 1. Brainrot Stealer Core Logic 
+-- =======================================================================================
+local BrainrotStealer = {}
+do
+    -- CONFIG (from user's script)
+    local DROP_REMOTE_PATH = {"Remotes", "DropBrainrotEvent"}
+    local TARGET_Y = 10 -- Locked Y-axis coordinate (operational plane)
+    local DROP_Y = -15 -- Target Y for the drop spot
+    local DROP_COORDS = Vector3.new(-17.20, DROP_Y, -34.68) -- Dedicated drop spot
+    local LOOP_DELAY = 0.6
+    local TELEPORT_OFFSET = Vector3.new(0, 2, 0) -- Vertical offset for HRP above the ground plane
+    local PROMPT_NAME = "Steal"
+
+    -- State Management
+    local running = false
+    local stealTask = nil
+    local currentRigBlock = nil
+    local currentHighlight = nil
+    
+    -- Prefixes / suffixes for matching brainrots
+    local PREFIXES = {"rainbow", "gold", "diamond", "undead"}
+    local SUFFIXES = {
+        "67","amalgamation","antonio","avocadini antilopini","ballerina","banantta","bobrito bandito",
+        "boneca","brainrot god lucky block","brr brr patapim","bulbito bandito traktorito",
+        "burbaloni luliloli","cacto hipopotamo","cappuccino","caramellino tricksterino",
+        "chef crabracadabra","chimpanzini","crocodilo","dragon cannelloni","esok sekolah",
+        "espresso signora","fantazmo cerebellino","frigo camelo","ganzanzelli","garama and madundung",
+        "glorbo","gorillo","graipus","gusini","halloween 67","halloweeni pumpkini",
+        "jackie o lanterno","job job job sahur","ketchuru and musturu","ketupat kepak",
+        "lirilí larila","lololo","los primos","los tralaleritos","pakrahmatmamat","phantomina triorina",
+        "pi pi watermelon","pot hotspot","pumpkino financini","rhino toasterino","saturno",
+        "skelettino capitano","smurf cat","strawberrelli flamingelli","strawberry elephant",
+        "ta sahur","tang tang keletang","tictac sahur","tigroligre frutonni","to to to sahur",
+        "tralalero","tralalita tralala","trippi troppi","tung","udin dun","watermelunni",
+        "witcharella spyderina","zibra zubra"
+    }
+    local normalizedSuffixes = {}
+    for _, s in ipairs(SUFFIXES) do table.insert(normalizedSuffixes, s:lower()) end
+
+    -- Cached drop remote
+    local dropRemoteCache
+    local function getDropRemote()
+        if dropRemoteCache then return dropRemoteCache end
+        local root = ReplicatedStorage
+        for _, name in ipairs(DROP_REMOTE_PATH) do
+            local child = root:FindFirstChild(name)
+            if not child then return nil end
+            root = child
+        end
+        dropRemoteCache = root
+        return dropRemoteCache
+    end
+
+    -- Function to configure the prompt for infinite range and visibility
+    local function configurePrompt(prompt)
+        if prompt and prompt:IsA("ProximityPrompt") and prompt.Name == PROMPT_NAME then
+            pcall(function()
+                prompt.MaxActivationDistance = 1000000
+                prompt.Exclusivity = Enum.ProximityPromptExclusivity.AlwaysShow
+            end)
+        end
+    end
+
+    -- Block Management
+    local function updateRigBlock(hrpPart)
+        if not currentRigBlock then
+            local block = Instance.new("Part")
+            block.Size = Vector3.new(10, 1, 10) -- 10x1x10 clipped block
+            block.Material = Enum.Material.Plastic
+            block.Color = Color3.fromRGB(200, 50, 50) -- Red
+            block.Transparency = 0.5
+            block.Anchored = true
+            block.CanCollide = true -- Clipped/solid
+            block.Name = "RigSupportBlock"
+            block.Parent = workspace
+            currentRigBlock = block
+        end
+        
+        -- Position the block's center exactly at TARGET_Y, following HRP's X/Z
+        local targetPos = Vector3.new(hrpPart.Position.X, TARGET_Y, hrpPart.Position.Z)
+        currentRigBlock.CFrame = CFrame.new(targetPos) 
+    end
+
+    local function cleanupRigBlock()
+        if currentRigBlock then
+            currentRigBlock:Destroy()
+            currentRigBlock = nil
+        end
+    end
+
+    local function cleanupHighlight()
+        if currentHighlight then
+            currentHighlight:Destroy()
+            currentHighlight = nil
+        end
+    end
+
+    -- Tween helper with Y-lock
+    local function tweenTo(position, time)
+        -- Use the robust helper to get the latest character parts
+        local _, hrpPart, humanoidInst = waitForCharacter() 
+        if not hrpPart or not hrpPart:IsA("BasePart") or not humanoidInst then return end
+
+        local yLock = position.Y
+        if position.Y ~= DROP_Y then
+            yLock = TARGET_Y
+        end
+        
+        local lockedPosition = Vector3.new(position.X, yLock, position.Z) 
+        
+        local goal = {CFrame = CFrame.new(lockedPosition + TELEPORT_OFFSET)}
+        local tweenInfo = TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        local tween = TweenService:Create(hrpPart, tweenInfo, goal)
+
+        tween:Play()
+        tween.Completed:Wait() 
+    end
+
+    -- Instant ProximityPrompt
+    local function activatePromptInstant(prompt)
+        if not prompt or not prompt:IsA("ProximityPrompt") then return false end
+        local ok, err = pcall(function()
+            local old = prompt.HoldDuration
+            prompt.HoldDuration = 0
+            prompt:InputHoldBegin()
+            task.wait(0.03)
+            prompt:InputHoldEnd()
+            prompt.HoldDuration = old
+        end)
+        return ok, err
+    end
+
+    -- Name check
+    local function nameMatchesAllowed(modelName)
+        if not modelName or modelName == "" then return false end
+        local lower = modelName:lower()
+        for _, p in ipairs(PREFIXES) do
+            if lower:find(p,1,true) then
+                for _, suf in ipairs(normalizedSuffixes) do
+                    if lower:find(suf,1,true) then return true end
+                end
+                if lower:find("67",1,true) then return true end
+                return true
+            end
+        end
+        for _, suf in ipairs(normalizedSuffixes) do
+            if lower:find(suf,1,true) then return true end
+        end
+        return false
+    end
+
+    -- Find nearest ProximityPrompt
+    local function findNearestAllowedPrompt()
+        local _, hrpPart = waitForCharacter()
+        local bestPrompt, bestDist
+        if not hrpPart then return nil end
+
+        for _, prompt in ipairs(workspace:GetDescendants()) do
+            if prompt:IsA("ProximityPrompt") and prompt.Name == PROMPT_NAME then
+                local parent = prompt.Parent
+                if parent then
+                    local model = parent
+                    if model:IsA("BasePart") and parent.Parent and parent.Parent:IsA("Model") then
+                        model = parent.Parent
+                    end
+                    local modelName = model.Name or (parent.Name or "")
+                    if nameMatchesAllowed(modelName) then
+                        local pivot
+                        if parent:IsA("BasePart") then
+                            pivot = parent.Position
+                        elseif model:IsA("Model") then
+                            if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then
+                                pivot = model.PrimaryPart.Position
+                            else
+                                for _, d in ipairs(model:GetDescendants()) do
+                                    if d:IsA("BasePart") then
+                                        pivot = d.Position
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if pivot then
+                            local dist = (pivot - hrpPart.Position).Magnitude
+                            if not bestDist or dist < bestDist then
+                                bestDist = dist
+                                bestPrompt = {prompt = prompt, pivot = pivot}
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestPrompt
+    end
+
+    -- Core loop
+    local function coreLoop()
+        local dropRemote = getDropRemote()
+        local _, hrpPart, humanoidInst = waitForCharacter()
+        
+        -- LOCK RIG: Prevent movement/falling and enforce sitting
+        if humanoidInst then 
+            humanoidInst.PlatformStand = true 
+            humanoidInst.Sit = true 
+        end
+
+        -- Run the loop indefinitely until BrainrotStealer.Stop() is called
+        while running do 
+            local ok, err = pcall(function()
+                -- Check for valid parts again inside the loop (redundant but safe)
+                if not hrpPart or not humanoidInst or not hrpPart.Parent then 
+                    error("Character parts lost during loop execution.") 
+                end
+                
+                -- 0. CONSTANTLY UPDATE SUPPORT BLOCK
+                updateRigBlock(hrpPart)
+
+                local found = findNearestAllowedPrompt()
+                
+                if found and found.prompt then
+                    local targetModel = found.prompt.Parent:FindFirstAncestorOfClass("Model") or found.prompt.Parent
+                    
+                    -- 1. HIGHLIGHT TARGET
+                    currentHighlight = Instance.new("SelectionBox")
+                    currentHighlight.Color3 = Color3.fromRGB(255, 255, 0) -- Bright Yellow
+                    currentHighlight.LineThickness = 0.1
+                    currentHighlight.Adornee = targetModel
+                    currentHighlight.Parent = targetModel
+                    
+                    -- 2. Tween to brainrot (Moves to TARGET_Y=10)
+                    tweenTo(found.pivot, 0.4)
+                    task.wait(0.06)
+                    activatePromptInstant(found.prompt)
+
+                    -- 3. Tween to drop spot (Moves to DROP_Y=-15)
+                    tweenTo(DROP_COORDS, 0.6)
+                    task.wait(0.06)
+
+                    -- 4. Fire drop remote
+                    if dropRemote and dropRemote.FireServer then
+                        pcall(function() dropRemote:FireServer() end)
+                    end
+                    
+                    -- 5. CLEANUP HIGHLIGHT after cycle
+                    cleanupHighlight()
+                else
+                    task.wait(0.6)
+                end
+            end)
+            if not ok then warn("Error in BrainrotStealer coreLoop:", err) end
+            task.wait(LOOP_DELAY)
+        end
+        
+        -- Final cleanup when loop exits
+        local _, _, finalHumanoid = waitForCharacter()
+        if finalHumanoid then
+            finalHumanoid.PlatformStand = false
+            finalHumanoid.Sit = false
+        end
+        cleanupRigBlock()
+        cleanupHighlight()
+    end
+
+    -- Cleanup function called on stop/respawn
+    local function performCleanup()
+        local _, _, humanoidInst = waitForCharacter()
+        if humanoidInst then
+            humanoidInst.PlatformStand = false
+            humanoidInst.Sit = false
+        end
+        cleanupRigBlock()
+        cleanupHighlight()
+    end
+
+    -- API Functions for GUI control
+    function BrainrotStealer.Start()
+        if running then return end
+        running = true
+        
+        local char, hrpPart, humanoidInst = waitForCharacter()
+        if not char or not hrpPart or not humanoidInst then
+            running = false
+            warn("Failed to find character parts for Stealer. Bot cannot start.")
+            return
+        end
+
+        -- Run the core logic in a separate thread
+        stealTask = task.spawn(coreLoop)
+    end
+
+    function BrainrotStealer.Stop()
+        if not running then return end
+        running = false
+        if stealTask then
+            task.cancel(stealTask) 
+            stealTask = nil
+        end
+        performCleanup() 
+    end
+    
+    function BrainrotStealer.IsRunning()
+        return running
+    end
+    
+    -- INITIAL PROMPT SETUP & CHARACTER REMOVAL HOOK
+    for _, prompt in ipairs(workspace:GetDescendants()) do
+        configurePrompt(prompt)
+    end
+    workspace.DescendantAdded:Connect(function(desc)
+        if desc:IsA("ProximityPrompt") and desc.Name == PROMPT_NAME then
+            configurePrompt(desc)
+        end
+    end)
+    -- Stop the bot when the character is lost
+    player.CharacterRemoving:Connect(BrainrotStealer.Stop)
+end
+
+
+--// GUI CREATION
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "TrafficLightGUI"
+ScreenGui.ResetOnSpawn = false -- Keep the GUI instance on reset
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = PlayerGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = WINDOW_NAME
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+MainFrame.Size = UDim2.new(0, INITIAL_WIDTH, 0, TITLE_BAR_HEIGHT + 10)
+MainFrame.BackgroundColor3 = COLORS.Main
+MainFrame.BackgroundTransparency = 1
+MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, CORNER_RADIUS)
+
+--// TITLE BAR
+local TitleBar = Instance.new("Frame")
+TitleBar.Name = "TitleBar"
+TitleBar.Size = UDim2.new(1, 0, 0, TITLE_BAR_HEIGHT)
+TitleBar.BackgroundColor3 = COLORS.TitleBar
+TitleBar.BackgroundTransparency = 1
+TitleBar.BorderSizePixel = 0
+TitleBar.ZIndex = 2
+TitleBar.Active = true 
+TitleBar.Parent = MainFrame
+Instance.new("UICorner", TitleBar).CornerRadius = UDim.new(0, CORNER_RADIUS)
+
+local Title = Instance.new("TextLabel")
+Title.Text = WINDOW_NAME
+Title.AnchorPoint = Vector2.new(0.5, 0)
+Title.Position = UDim2.new(0.5, 0, 0, 0)
+Title.Size = UDim2.new(1, -80, 1, 0)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = COLORS.Text
+Title.Font = Enum.Font.SourceSansBold
+Title.TextSize = 16
+Title.TextTransparency = 1
+Title.ZIndex = 3
+Title.Parent = TitleBar
+
+--// BUTTON CREATOR
+local function makeButton(name, color, tooltipText, index)
+	local Button = Instance.new("TextButton")
+	Button.Name = name .. "Button"
+	Button.Size = BUTTON_SIZE
+	Button.Position = UDim2.new(0, BUTTON_MARGIN + (index - 1) * (BUTTON_SIZE.X.Offset + BUTTON_SPACING), 0.5, -6)
+	Button.BackgroundColor3 = color
+	Button.BorderSizePixel = 0
+	Button.AutoButtonColor = false
+	Button.Text = ""
+	Button.BackgroundTransparency = 1
+	Button.ZIndex = 4
+	Button.Parent = TitleBar
+
+	Instance.new("UICorner", Button).CornerRadius = UDim.new(1, 0)
+
+	local Tooltip = Instance.new("TextLabel")
+	Tooltip.Size = UDim2.new(0, 100, 0, 20)
+	Tooltip.Position = UDim2.new(0.5, -50, 0, 18)
+	Tooltip.BackgroundTransparency = 1
+	Tooltip.TextColor3 = Color3.new(1, 1, 1)
+    Tooltip.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+	Tooltip.Font = Enum.Font.SourceSans
+	Tooltip.TextSize = 13
+	Tooltip.Text = tooltipText
+	Tooltip.Visible = false
+	Tooltip.TextTransparency = 1
+	Tooltip.ZIndex = 5
+    Tooltip.Name = "TooltipLabel"
+	Tooltip.Parent = Button
+
+	Button.MouseEnter:Connect(function()
+		Tooltip.Visible = true
+		TweenService:Create(Tooltip, TweenInfo.new(0.15), {BackgroundTransparency = 0, TextTransparency = 0}):Play()
+	end)
+
+	Button.MouseLeave:Connect(function()
+		TweenService:Create(Tooltip, TweenInfo.new(0.15), {BackgroundTransparency = 1, TextTransparency = 1}):Play()
+		task.delay(0.15, function() Tooltip.Visible = false end)
+	end)
+
+	return Button
+end
+
+local Red = makeButton("Close", COLORS.ButtonClose, "Close", 1)
+local Yellow = makeButton("Minimize", COLORS.ButtonMinimize, "Minimize", 2)
+local Green = makeButton("Maximize", COLORS.ButtonOther, "Full-Screen Mode", 3) 
+
+--// CONTENT FRAME (main area)
+local Content = Instance.new("Frame")
+Content.Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
+Content.Position = UDim2.new(0, 0, 0, TITLE_BAR_HEIGHT)
+Content.BackgroundColor3 = COLORS.Main
+Content.BackgroundTransparency = TRANSPARENCY
+Content.BorderSizePixel = 0
+Content.ZIndex = 1
+Content.Parent = MainFrame
+Content.ClipsDescendants = true
+
+local Label = Instance.new("TextLabel")
+Label.Size = UDim2.new(1, 0, 1, 0)
+Label.BackgroundTransparency = 1
+Label.Text = "" 
+Label.TextColor3 = Color3.new(1, 1, 1)
+Label.Font = Enum.Font.SourceSans
+Label.TextSize = 20
+Label.TextTransparency = 1
+Label.ZIndex = 2
+Label.Parent = Content
+
+-- Create a top-level UI container inside Content for controls
+local ControlsFrame = Instance.new("Frame")
+ControlsFrame.Size = UDim2.new(1, -20, 1, -20)
+ControlsFrame.Position = UDim2.new(0, 10, 0, 10)
+ControlsFrame.BackgroundTransparency = 1
+ControlsFrame.Parent = Content
+
+-- Layout for ControlsFrame
+local controlsLayout = Instance.new("UIListLayout")
+controlsLayout.FillDirection = Enum.FillDirection.Vertical
+controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+controlsLayout.Padding = UDim.new(0, 8)
+controlsLayout.Parent = ControlsFrame
+
+-- Simple helper to create buttons in ControlsFrame
+local function createControlButton(text, width)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0, width or 180, 0, 36)
+	btn.BackgroundTransparency = 0
+	btn.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.SourceSansBold
+	btn.TextSize = 14
+	btn.Text = text
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0,6)
+	btn.Parent = ControlsFrame
+	return btn
+end
+
+-- MAIN CONTROL BUTTONS
+local candyLauncher = createControlButton("Candy Auto-Farm", 200)
+local funLauncher = createControlButton("Fun / Miscellaneous", 200) -- RENAMED
+local settingsLauncher = createControlButton("Settings", 200)
+
+--// DRAGGING FIXED
+do
+    local dragging = false
+    local dragStart = Vector2.zero
+    local startPos = UDim2.new()
+
+    local function moveFrame(inputPos)
+        local delta = inputPos - dragStart
+        MainFrame.Position = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
+        )
+    end
+
+    TitleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = MainFrame.Position
+
+            local moveConnection
+            moveConnection = UserInputService.InputChanged:Connect(function(moveInput)
+                if dragging and (moveInput.UserInputType == Enum.UserInputType.MouseMovement or moveInput.UserInputType == Enum.UserInputType.Touch) then
+                    moveFrame(moveInput.Position)
+                end
+            end)
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    moveConnection:Disconnect()
+                end
+            end)
+        end
+    end)
+end
+
+-- =======================================================================================
+-- 3. Panel Management and UI Wire-up
+-- =======================================================================================
+local FunPanel 
+local funPanelOpen = false 
+local slidePanel 
+local panelOpen = false
+local SettingsPanel -- NEW
+local settingsPanelOpen = false -- NEW
+local panelAnimationTime = 0.35
+
+-- Forward declare
+local function closePanel() end
+local function closeFunPanel() end
+local function closeSettingsPanel() end
+
+function closeFunPanel() 
+	if FunPanel and funPanelOpen then
+		-- Slide back to right off-screen
+		TweenService:Create(FunPanel, TWEEN_INFO, {
+			Position = UDim2.new(1, 0, 0, TITLE_BAR_HEIGHT)
+		}):Play()
+		funPanelOpen = false
+	end
+end
+
+local function openFunPanel() 
+	if funPanelOpen then return end
+	if panelOpen then closePanel() end
+    if settingsPanelOpen then closeSettingsPanel() end -- NEW
+	
+	local currentFrameWidth = MainFrame.AbsoluteSize.X
+	local newPanelWidth = math.floor(currentFrameWidth * 0.6)
+	if FunPanel then FunPanel.Size = UDim2.new(0, newPanelWidth, 1, -TITLE_BAR_HEIGHT) end
+	
+	-- Slide to the left by the panel's width
+	if FunPanel then
+        TweenService:Create(FunPanel, TWEEN_INFO, {
+            Position = UDim2.new(1, -newPanelWidth, 0, TITLE_BAR_HEIGHT)
+        }):Play()
+        funPanelOpen = true
+    end
+end
+
+local function openPanel() -- Candy Panel
+	if panelOpen then return end
+	if funPanelOpen then closeFunPanel() end
+    if settingsPanelOpen then closeSettingsPanel() end -- NEW
+	
+	local currentFrameWidth = MainFrame.AbsoluteSize.X
+	local panelWidth = math.floor(currentFrameWidth * 0.6)
+	if slidePanel then slidePanel.Size = UDim2.new(0, panelWidth, 1, -TITLE_BAR_HEIGHT) end
+	
+	if slidePanel then
+        TweenService:Create(slidePanel, TweenInfo.new(panelAnimationTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, TITLE_BAR_HEIGHT)}):Play()
+        panelOpen = true
+    end
+end
+
+function closePanel() -- Candy Panel
+	if not panelOpen then return end
+	if slidePanel then TweenService:Create(slidePanel, TweenInfo.new(panelAnimationTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(-1, 0, 0, TITLE_BAR_HEIGHT)}):Play() end
+	panelOpen = false
+end
+
+-- NEW FUNCTIONS for Settings Panel
+function closeSettingsPanel()
+    if not settingsPanelOpen or not SettingsPanel then return end
+    TweenService:Create(SettingsPanel, TweenInfo.new(panelAnimationTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = UDim2.new(1, 0, 0, 0)
+    }):Play()
+    settingsPanelOpen = false
+end
+
+local function openSettingsPanel()
+    if settingsPanelOpen or not SettingsPanel then return end
+    -- Close other panels
+    if panelOpen then closePanel() end
+    if funPanelOpen then closeFunPanel() end
+    
+    -- Animate open
+    TweenService:Create(SettingsPanel, TweenInfo.new(panelAnimationTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
+    }):Play()
+    settingsPanelOpen = true
+end
+
+
+-- ===============================================================================
+-- // BUTTON LOGIC (FIXED FOR ROBUSTNESS ACROSS STATES)
+-- ===============================================================================
+
+local guiElements = {TitleBar, Content, Title, Label, Red, Yellow, Green, MainFrame, candyLauncher, funLauncher, settingsLauncher}
+-- This list needs to include the back buttons from the panels for the fade out
+task.wait() -- wait for panels to be created
+if slidePanel then 
+    local backBtn = slidePanel:FindFirstChild("pad"):FindFirstChildOfClass("TextButton")
+    if backBtn then table.insert(guiElements, backBtn) end
+end
+if FunPanel then 
+    local backBtn = FunPanel:FindFirstChild("funPad"):FindFirstChildOfClass("TextButton")
+    if backBtn then table.insert(guiElements, backBtn) end
+end
+-- SettingsPanel will be created later, we'll add its button then
+
+
+Red.MouseButton1Click:Connect(function()
+	if debounce then return end
+	debounce = true
+    
+    -- Stop all bots on close
+    BrainrotStealer.Stop()
+    Candy.Stop()
+    
+	local fadeOut = TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+    
+    -- Fade out all necessary elements
+	for _, obj in ipairs(guiElements) do
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			TweenService:Create(obj, fadeOut, {TextTransparency = 1}):Play()
+		end
+		if obj:IsA("Frame") or obj:IsA("TextButton") then
+			TweenService:Create(obj, fadeOut, {BackgroundTransparency = 1}):Play()
+		end
+	end
+    
+	-- Fade out the container and destroy the GUI after the fade completes
+    -- MainFrame is already in guiElements
+    
+	task.wait(0.6)
+	ScreenGui:Destroy()
+end)
+
+Yellow.MouseButton1Click:Connect(function()
+	if debounce then return end
+	debounce = true
+    
+    -- Close any open panels before minimizing
+    if panelOpen then closePanel() end
+    if funPanelOpen then closeFunPanel() end
+    if settingsPanelOpen then closeSettingsPanel() end -- NEW
+    
+    -- Exit full screen if active before minimizing
+    if fullScreen then
+        Green.MouseButton1Click:Fire()
+        task.wait(TWEEN_INFO.Time)
+    end
+    
+	local goal = {}
+    local currentWidth = MainFrame.Size.X
+	if minimized then
+		goal.Size = DEFAULT_SIZE -- Use DEFAULT_SIZE to restore
+        TweenService:Create(Content, TWEEN_INFO, {BackgroundTransparency = TRANSPARENCY}):Play()
+        TweenService:Create(Label, TWEEN_INFO, {TextTransparency = 0}):Play()
+	else
+		goal.Size = UDim2.new(currentWidth.Scale, currentWidth.Offset, 0, TITLE_BAR_HEIGHT)
+        TweenService:Create(Content, TWEEN_INFO, {BackgroundTransparency = 1}):Play()
+        TweenService:Create(Label, TWEEN_INFO, {TextTransparency = 1}):Play()
+	end
+    
+	TweenService:Create(MainFrame, TWEEN_INFO, goal):Play()
+	minimized = not minimized
+	task.delay(TWEEN_INFO.Time, function() debounce = false end)
+end)
+
+-- Green Button Logic (HANDLES TOGGLE AND TOOLTIP)
+Green.MouseButton1Click:Connect(function()
+    if debounce then return end
+    debounce = true
+    
+    local tooltip = Green:FindFirstChild("TooltipLabel")
+    
+    -- Cannot go full screen while minimized
+    if minimized then
+        Yellow.MouseButton1Click:Fire()
+        task.wait(TWEEN_INFO.Time)
+    end
+
+    local targetSize
+    local targetPosition
+
+    if not fullScreen then
+        -- 1. Go to Full-Screen Mode
+        -- Store the current size and position before changing
+        originalSize = MainFrame.Size
+        originalPosition = MainFrame.Position
+
+        targetSize = UDim2.new(1, 0, 1, 0)
+        targetPosition = UDim2.new(0.5, 0, 0.5, 0) -- Centered for full screen
+        
+        TweenService:Create(TitleBar, TWEEN_INFO, {BackgroundTransparency = 0.5}):Play() 
+        fullScreen = true
+        if tooltip then tooltip.Text = "Restore Down" end -- Tooltip update
+    else
+        -- 2. Go back to Original Size (Toggle Off)
+        targetSize = originalSize
+        targetPosition = originalPosition
+        
+        TweenService:Create(TitleBar, TWEEN_INFO, {BackgroundTransparency = TRANSPARENCY}):Play() 
+        fullScreen = false
+        if tooltip then tooltip.Text = "Full-Screen Mode" end -- Tooltip update
+    end
+
+    -- Tween the frame size and position
+    local tween = TweenService:Create(MainFrame, TWEEN_INFO, {
+        Size = targetSize,
+        Position = targetPosition
+    })
+    
+    tween:Play()
+
+    -- Release debounce after tween completion
+    tween.Completed:Wait()
+    
+    -- If panels are open, update their size/position now that MainFrame size has changed
+    if panelOpen or funPanelOpen then
+        local newWidth = math.floor(MainFrame.AbsoluteSize.X * 0.6)
+        if slidePanel then
+            slidePanel.Size = UDim2.new(0, newWidth, 1, -TITLE_BAR_HEIGHT)
+            if panelOpen then
+                slidePanel.Position = UDim2.new(0, 0, 0, TITLE_BAR_HEIGHT) -- Reposition if open
+            end
+        end
+        if FunPanel then
+            FunPanel.Size = UDim2.new(0, newWidth, 1, -TITLE_BAR_HEIGHT)
+            if funPanelOpen then
+                FunPanel.Position = UDim2.new(1, -newWidth, 0, TITLE_BAR_HEIGHT) -- Reposition if open
+            end
+        end
+    end
+    -- NEW: Resize settings panel if open
+    if settingsPanelOpen and SettingsPanel then
+        SettingsPanel.Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
+    end
+    
+    task.delay(0.1, function() debounce = false end)
+end)
+
+
+--// STARTUP ANIMATION
+local function animateStartup()
+	local intro = Instance.new("TextLabel")
+	intro.Size = UDim2.new(1, 0, 1, 0)
+	intro.BackgroundTransparency = 1
+	intro.Text = WINDOW_NAME
+	intro.TextColor3 = Color3.new(1, 1, 1)
+	intro.Font = Enum.Font.Fantasy
+	intro.TextSize = 26
+	intro.TextTransparency = 1
+	intro.ZIndex = 10
+	intro.Parent = MainFrame
+
+	TweenService:Create(MainFrame, TweenInfo.new(0.4), {BackgroundTransparency = TRANSPARENCY}):Play()
+	TweenService:Create(intro, TweenInfo.new(0.4), {TextTransparency = 0}):Play()
+	task.wait(0.8)
+
+	TweenService:Create(MainFrame, TweenInfo.new(0.5, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), {Size = DEFAULT_SIZE}):Play()
+	task.wait(0.25)
+
+	TweenService:Create(intro, TweenInfo.new(0.3), {TextTransparency = 1}):Play()
+	task.wait(0.2)
+	intro:Destroy()
+
+	for _, obj in ipairs({TitleBar, Content, Title, Label, Red, Yellow, Green}) do
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			TweenService:Create(obj, TWEEN_INFO, {TextTransparency = 0}):Play()
+		end
+		if obj:IsA("Frame") or obj:IsA("TextButton") then
+			TweenService:Create(obj, TWEEN_INFO, {BackgroundTransparency = obj.BackgroundTransparency == 1 and TRANSPARENCY or obj.BackgroundTransparency}):Play()
+		end
+	end
+    
+    -- Also fade in the main control buttons
+    TweenService:Create(candyLauncher, TWEEN_INFO, {TextTransparency = 0, BackgroundTransparency = 0}):Play()
+    TweenService:Create(funLauncher, TWEEN_INFO, {TextTransparency = 0, BackgroundTransparency = 0}):Play()
+    TweenService:Create(settingsLauncher, TWEEN_INFO, {TextTransparency = 0, BackgroundTransparency = 0}):Play()
+end
+
+animateStartup()
+
+-- =======================================================================================
+-- 2. Candy Autofarm CORE (embedded)
+-- =======================================================================================
+local Candy = {}
+do
+	-- Config & state
+	local running = false
+	local visitedCount = 0
+	local tweenSpeed = 0.1
+	local stayDelay = 0
+	local stopwatchStart = 0
+	local stopwatchRunning = false
+
+	-- Selection highlight helper
+	local function highlightPart(part)
+		local box = Instance.new("SelectionBox")
+		box.Adornee = part
+		box.LineThickness = 0.05
+		box.Color3 = Color3.fromRGB(255, 0, 0)
+		box.SurfaceTransparency = 0.5
+		box.Parent = workspace 
+		box.Adornee = part
+		return box
+	end
+
+	local function getCandyParts()
+		local parts = {}
+		local function collect(folder)
+			if not folder then return end
+			for _, obj in ipairs(folder:GetChildren()) do
+				if obj:IsA("BasePart") then
+					table.insert(parts, obj)
+				elseif obj:IsA("Model") then
+					local main = obj:FindFirstChildWhichIsA("BasePart")
+					if main then table.insert(parts, main) end
+				end
+			end
+		end
+		collect(workspace:FindFirstChild("CandyPickups"))
+		collect(workspace:FindFirstChild("CandySpawns"))
+		return parts
+	end
+
+	local function tweenToCandy(candyPart)
+        -- Use the robust helper to get the latest character parts
+        local _, hrp, humanoid = waitForCharacter()
+        if not hrp or not humanoid then return end
+
+        local fixedY = hrp.Position.Y
+		if not candyPart or not candyPart:IsDescendantOf(game) then return end
+		humanoid.Sit = true
+		local box = highlightPart(candyPart)
+		local tweenInfo = TweenInfo.new(tweenSpeed, Enum.EasingStyle.Linear)
+		local targetPos = Vector3.new(candyPart.Position.X, fixedY, candyPart.Position.Z)
+		local tween = TweenService:Create(hrp, tweenInfo, {CFrame = CFrame.new(targetPos)})
+		tween:Play()
+		tween.Completed:Wait()
+		if box and box.Parent then box:Destroy() end
+		visitedCount = visitedCount + 1
+		if stayDelay > 0 then task.wait(stayDelay) end
+	end
+
+	local farmThread
+    local function performCleanup()
+        local _, _, humanoidInst = waitForCharacter()
+        if humanoidInst then
+            humanoidInst.Sit = false
+        end
+        stopwatchRunning = false
+    end
+    
+	function Candy.Start()
+		if running then return end
+		running = true
+		visitedCount = 0
+		stopwatchStart = os.clock()
+		stopwatchRunning = true
+
+		farmThread = task.spawn(function()
+			while running do
+				local candies = getCandyParts()
+				if #candies == 0 then
+					task.wait(1)
+				else
+					for _, candy in ipairs(candies) do
+						if not running then break end
+						if candy then
+							pcall(tweenToCandy, candy)
+						end
+					end
+				end
+				task.wait(0.05)
+			end
+            performCleanup()
+		end)
+	end
+
+	function Candy.Stop()
+		if not running then return end
+		running = false
+        if farmThread then
+            task.cancel(farmThread)
+            farmThread = nil
+        end
+		performCleanup()
+		-- visitedCount preserved
+	end
+
+	function Candy.IsRunning()
+		return running
+	end
+
+	function Candy.GetVisited()
+		return visitedCount
+	end
+
+	function Candy.SetTweenSpeed(val)
+		tweenSpeed = math.clamp(val or 0.1, 0, 1)
+	end
+
+	function Candy.SetStayDelay(val)
+		stayDelay = math.clamp(val or 0, 0, 1)
+	end
+
+	function Candy.GetStopwatch()
+		if stopwatchRunning and stopwatchStart > 0 then
+			return os.clock() - stopwatchStart
+		elseif stopwatchStart > 0 then
+			return 0
+		else
+			return 0
+		end
+	end
+
+    -- Hook into character removal (safety stop)
+    player.CharacterRemoving:Connect(Candy.Stop)
+end
+
+-- =======================================================================================
+-- 4. Candy Panel (LEFT Slide) UI
+-- =======================================================================================
+do
+	local panelWidth = math.floor( (MainFrame.AbsoluteSize.X) * 0.6 ) 
+	slidePanel = Instance.new("Frame")
+	slidePanel.Name = "CandyPanel"
+	slidePanel.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+	slidePanel.Size = UDim2.new(0, panelWidth, 1, -TITLE_BAR_HEIGHT)
+	slidePanel.Position = UDim2.new(-1, 0, 0, TITLE_BAR_HEIGHT)
+	slidePanel.BorderSizePixel = 0
+	slidePanel.ClipsDescendants = true
+	slidePanel.Parent = MainFrame
+	Instance.new("UICorner", slidePanel).CornerRadius = UDim.new(0, 8)
+
+	local pad = Instance.new("Frame")
+    pad.Name = "pad"
+	pad.Size = UDim2.new(1, -16, 1, -16)
+	pad.Position = UDim2.new(0, 8, 0, 8)
+	pad.BackgroundTransparency = 1
+	pad.Parent = slidePanel
+
+	local panelLayout = Instance.new("UIListLayout")
+	panelLayout.Padding = UDim.new(0, 8)
+	panelLayout.FillDirection = Enum.FillDirection.Vertical
+	panelLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	panelLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+	panelLayout.Parent = pad
+
+	-- UI Elements in slider panel
+	local backBtn = Instance.new("TextButton")
+	backBtn.Size = UDim2.new(0, 220, 0, 36) 
+	backBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+	backBtn.TextColor3 = Color3.new(1, 1, 1)
+	backBtn.Font = Enum.Font.SourceSansBold
+	backBtn.TextSize = 14
+	backBtn.Text = "← Go Back"
+	backBtn.Parent = pad
+	backBtn.LayoutOrder = 0 
+	Instance.new("UICorner", backBtn).CornerRadius = UDim.new(0, 6)
+
+	local startBtn = Instance.new("TextButton")
+    startBtn.Name = "Start Auto-Farm" -- Give it a name to find later
+	startBtn.Size = UDim2.new(0, 220, 0, 38)
+	startBtn.BackgroundColor3 = Color3.fromRGB(50,50,60)
+	startBtn.TextColor3 = Color3.new(1,1,1)
+	startBtn.Font = Enum.Font.SourceSansBold
+	startBtn.TextSize = 16
+	startBtn.Text = "Start Auto-Farm"
+	startBtn.Parent = pad
+	Instance.new("UICorner", startBtn).CornerRadius = UDim.new(0,6)
+
+	local timeLabel = Instance.new("TextLabel")
+	timeLabel.Size = UDim2.new(0, 220, 0, 30)
+	timeLabel.BackgroundColor3 = Color3.fromRGB(35,35,40)
+	timeLabel.TextColor3 = Color3.new(1,1,1)
+	timeLabel.Font = Enum.Font.SourceSansBold
+	timeLabel.TextSize = 14
+	timeLabel.Text = "Time: 0s"
+	timeLabel.Parent = pad
+	Instance.new("UICorner", timeLabel).CornerRadius = UDim.new(0,6)
+
+	local partsLabel = Instance.new("TextLabel")
+	partsLabel.Size = UDim2.new(0, 220, 0, 30)
+	partsLabel.BackgroundColor3 = Color3.fromRGB(35,35,40)
+	partsLabel.TextColor3 = Color3.new(1,1,1)
+	partsLabel.Font = Enum.Font.SourceSansBold
+	partsLabel.TextSize = 14
+	partsLabel.Text = "Parts Teleported To: 0"
+	partsLabel.Parent = pad
+	Instance.new("UICorner", partsLabel).CornerRadius = UDim.new(0,6)
+
+	local speedBox = Instance.new("TextBox")
+	speedBox.Size = UDim2.new(0, 220, 0, 32)
+	speedBox.BackgroundColor3 = Color3.fromRGB(45,45,50)
+	speedBox.TextColor3 = Color3.new(1,1,1)
+	speedBox.Font = Enum.Font.SourceSans
+	speedBox.PlaceholderText = "Speed For Tween (0 - 1)"
+	speedBox.Text = "0.1"
+	speedBox.ClearTextOnFocus = false
+	speedBox.TextScaled = false
+	speedBox.TextSize = 14 
+	speedBox.Parent = pad
+	Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0,6)
+
+	local delayBox = Instance.new("TextBox")
+	delayBox.Size = UDim2.new(0, 220, 0, 32)
+	delayBox.BackgroundColor3 = Color3.fromRGB(45,45,50)
+	delayBox.TextColor3 = Color3.new(1,1,1)
+	delayBox.Font = Enum.Font.SourceSans
+	delayBox.PlaceholderText = "Stay Put Delay (0 - 1)"
+	delayBox.Text = "0"
+	delayBox.ClearTextOnFocus = false
+	delayBox.TextScaled = false
+	delayBox.TextSize = 14 
+	delayBox.Parent = pad
+	Instance.new("UICorner", delayBox).CornerRadius = UDim.new(0,6)
+
+	-- Wire up controls -> Candy core
+	local function formatTime(sec)
+		sec = math.max(0, math.floor(sec or 0))
+		local s = sec % 60
+		local m = math.floor(sec / 60) % 60
+		local h = math.floor(sec / 3600)
+		if h > 0 then
+			return string.format("%02d:%02d:%02d", h, m, s)
+		else
+			return string.format("%02d:%02d", m, s)
+		end
+	end
+
+	local uiUpdateConn
+	local function startUIUpdater()
+		if uiUpdateConn then return end
+		uiUpdateConn = RunService.Heartbeat:Connect(function()
+			if Candy.IsRunning() then
+				local t = Candy.GetStopwatch() or 0
+				timeLabel.Text = "Time: " .. formatTime(t)
+				partsLabel.Text = "Parts Teleported To: " .. tostring(Candy.GetVisited())
+			end
+		end)
+	end
+
+	local function stopUIUpdater()
+		if uiUpdateConn then
+			uiUpdateConn:Disconnect()
+			uiUpdateConn = nil
+		end
+	end
+
+	-- Start/Stop toggle behavior
+	startBtn.MouseButton1Click:Connect(function()
+		if not Candy.IsRunning() then
+			local sp = tonumber(speedBox.Text) or tonumber(speedBox.PlaceholderText) or 0.1
+			local sd = tonumber(delayBox.Text) or tonumber(delayBox.PlaceholderText) or 0
+			sp = math.clamp(sp, 0, 1)
+			sd = math.clamp(sd, 0, 1)
+			Candy.SetTweenSpeed(sp)
+			Candy.SetStayDelay(sd)
+			Candy.Start()
+			startBtn.Text = "Stop Auto-Farm"
+			timeLabel.Text = "Time: 00:00"
+			partsLabel.Text = "Parts Teleported To: 0"
+			startUIUpdater()
+		else
+			Candy.Stop()
+			startBtn.Text = "Start Auto-Farm"
+			timeLabel.Text = "Time: 00:00"
+			partsLabel.Text = "Parts Teleported To: " .. tostring(Candy.GetVisited())
+			stopUIUpdater()
+		end
+	end)
+
+	-- Validate and clamp inputs when editing finished
+	local function clampTextBoxInput(tb, default)
+		tb.FocusLost:Connect(function(enterPressed)
+			local val = tonumber(tb.Text)
+			if not val then
+				tb.Text = tostring(default)
+				return
+			end
+			val = math.clamp(val, 0, 1)
+			tb.Text = tostring(val)
+			if tb == speedBox then
+				Candy.SetTweenSpeed(val)
+			elseif tb == delayBox then
+				Candy.SetStayDelay(val)
+			end
+		end)
+	end
+
+	clampTextBoxInput(speedBox, 0.1)
+	clampTextBoxInput(delayBox, 0)
+	
+	-- Wire up main launcher
+	candyLauncher.MouseButton1Click:Connect(function()
+		if panelOpen then
+			closePanel()
+		else
+			openPanel()
+		end
+	end)
+	backBtn.MouseButton1Click:Connect(closePanel)
+
+	-- Ensure UI updater stops if GUI is destroyed
+	ScreenGui.AncestryChanged:Connect(function(_, parent)
+		if not parent then
+			stopUIUpdater()
+		end
+	end)
+
+	task.spawn(function()
+		while ScreenGui.Parent do
+            if not Candy.IsRunning() then
+			    partsLabel.Text = "Parts Teleported To: " .. tostring(Candy.GetVisited())
+            end
+			task.wait(0.5)
+		end
+	end)
+
+	-- Keep slidePanel positioned correctly regarding size when MainFrame resizes
+	MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		local newWidth = math.floor(MainFrame.AbsoluteSize.X * 0.6)
+		if slidePanel then slidePanel.Size = UDim2.new(0, newWidth, 1, -TITLE_BAR_HEIGHT) end
+	end)
+end
+
+
+-- =======================================================================================
+-- 5. Fun / Miscellaneous Panel (RIGHT Slide) Setup
+-- =======================================================================================
+do
+	local funPanelWidth = math.floor( (MainFrame.AbsoluteSize.X) * 0.6 ) 
+	FunPanel = Instance.new("Frame") 
+	FunPanel.Name = "FunMiscellaneousPanel" 
+	FunPanel.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+	FunPanel.Size = UDim2.new(0, funPanelWidth, 1, -TITLE_BAR_HEIGHT)
+	FunPanel.Position = UDim2.new(1, 0, 0, TITLE_BAR_HEIGHT)
+	FunPanel.BorderSizePixel = 0
+	FunPanel.ClipsDescendants = true
+	FunPanel.Parent = MainFrame
+	Instance.new("UICorner", FunPanel).CornerRadius = UDim.new(0, 8)
+
+	-- inner padding frame
+	local funPad = Instance.new("Frame") 
+    funPad.Name = "funPad"
+	funPad.Size = UDim2.new(1, -16, 1, -16)
+	funPad.Position = UDim2.new(0, 8, 0, 8)
+	funPad.BackgroundTransparency = 1
+	funPad.Parent = FunPanel
+
+	local funLayout = Instance.new("UIListLayout") 
+	funLayout.Padding = UDim.new(0, 8)
+	funLayout.FillDirection = Enum.FillDirection.Vertical
+	funLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	funLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+	funLayout.Parent = funPad
+
+	-- Go Back button
+	local funBackBtn = Instance.new("TextButton") 
+	funBackBtn.Size = UDim2.new(0, 220, 0, 36)
+	funBackBtn.BackgroundColor3 = COLORS.TitleBar
+	funBackBtn.TextColor3 = COLORS.Text
+	funBackBtn.Font = Enum.Font.SourceSansBold
+	funBackBtn.TextSize = 14
+	funBackBtn.Text = "← Go Back" 
+	funBackBtn.Parent = funPad
+	funBackBtn.LayoutOrder = 0
+	Instance.new("UICorner", funBackBtn).CornerRadius = UDim.new(0, 6)
+
+	-- Brainrot Stealing button logic 
+	local stealBtn = Instance.new("TextButton")
+    stealBtn.Name = "Start Stealing Brainrots" -- Give it a name to find later
+	stealBtn.Size = UDim2.new(0, 220, 0, 38)
+	stealBtn.BackgroundColor3 = COLORS.ButtonBrainrotInactive -- Initial color
+	stealBtn.TextColor3 = Color3.new(1, 1, 1)
+	stealBtn.Font = Enum.Font.SourceSansBold
+	stealBtn.TextSize = 16
+	stealBtn.Text = "Start Stealing Brainrots" -- NEW TEXT
+	stealBtn.Parent = funPad
+	Instance.new("UICorner", stealBtn).CornerRadius = UDim.new(0, 6)
+	stealBtn.LayoutOrder = 1
+
+	-- Toggle functions
+	local function startStealing()
+		if BrainrotStealer.IsRunning() then return end
+		BrainrotStealer.Start()
+		stealBtn.Text = "Stop Stealing Brainrots"
+		stealBtn.BackgroundColor3 = COLORS.ButtonBrainrotActive -- dark red
+	end
+
+	local function stopStealing()
+		if not BrainrotStealer.IsRunning() then return end
+		BrainrotStealer.Stop()
+		stealBtn.Text = "Start Stealing Brainrots"
+		stealBtn.BackgroundColor3 = COLORS.ButtonBrainrotInactive -- dark gray/black
+	end
+
+	-- Toggle button
+	stealBtn.MouseButton1Click:Connect(function()
+		if BrainrotStealer.IsRunning() then
+			stopStealing()
+		else
+			startStealing()
+		end
+	end)
+
+	-- Wire up main launcher and back button
+	funLauncher.MouseButton1Click:Connect(function() 
+		if funPanelOpen then
+			closeFunPanel()
+		else
+			openFunPanel()
+		end
+	end)
+
+	funBackBtn.MouseButton1Click:Connect(function()
+        stopStealing() -- Safety stop when exiting panel
+        closeFunPanel()
+    end) 
+
+	-- Keep FunPanel sized correctly if MainFrame resizes
+	MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		local newWidth = math.floor(MainFrame.AbsoluteSize.X * 0.6)
+		if FunPanel then FunPanel.Size = UDim2.new(0, newWidth, 1, -TITLE_BAR_HEIGHT) end
+		if funPanelOpen and FunPanel then
+			FunPanel.Position = UDim2.new(1, -newWidth, 0, TITLE_BAR_HEIGHT)
+		end
+	end)
+end
+
+-- =======================================================================================
+-- 6. Settings Panel (TOP Slide-Down) Setup
+-- =======================================================================================
+do
+	SettingsPanel = Instance.new("Frame") 
+	SettingsPanel.Name = "SettingsPanel" 
+	SettingsPanel.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+	SettingsPanel.Size = UDim2.new(1, 0, 0, 0) -- Starts with 0 height
+	SettingsPanel.Position = UDim2.new(0, 0, 0, TITLE_BAR_HEIGHT) -- Positioned right under title bar
+	SettingsPanel.BorderSizePixel = 0
+	SettingsPanel.ClipsDescendants = true
+	SettingsPanel.ZIndex = 3 -- Needs to be above the Content frame (ZIndex 1)
+	SettingsPanel.Parent = MainFrame
+	Instance.new("UICorner", SettingsPanel).CornerRadius = UDim.new(0, 8)
+
+	-- inner padding frame
+	local settingsPad = Instance.new("Frame") 
+    settingsPad.Name = "settingsPad"
+	settingsPad.Size = UDim2.new(1, -16, 1, -16)
+	settingsPad.Position = UDim2.new(0, 8, 0, 8)
+	settingsPad.BackgroundTransparency = 1
+	settingsPad.Parent = SettingsPanel
+
+	local settingsLayout = Instance.new("UIListLayout") 
+	settingsLayout.Padding = UDim.new(0, 8)
+	settingsLayout.FillDirection = Enum.FillDirection.Vertical
+	settingsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	settingsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+	settingsLayout.Parent = settingsPad
+
+	-- Go Back button
+	local settingsBackBtn = Instance.new("TextButton") 
+	settingsBackBtn.Name = "SettingsBackButton" -- For guiElements list
+	settingsBackBtn.Size = UDim2.new(0, 220, 0, 36)
+	settingsBackBtn.BackgroundColor3 = COLORS.TitleBar
+	settingsBackBtn.TextColor3 = COLORS.Text
+	settingsBackBtn.Font = Enum.Font.SourceSansBold
+	settingsBackBtn.TextSize = 14
+	settingsBackBtn.Text = "↑ Close Settings" 
+	settingsBackBtn.Parent = settingsPad
+	settingsBackBtn.LayoutOrder = 0
+	Instance.new("UICorner", settingsBackBtn).CornerRadius = UDim.new(0, 6)
+    
+    -- Color Theme button
+    local colorThemeBtn = Instance.new("TextButton")
+    colorThemeBtn.Name = "ColorThemeButton"
+    colorThemeBtn.Size = UDim2.new(0, 220, 0, 36)
+    colorThemeBtn.BackgroundColor3 = COLORS.TitleBar
+    colorThemeBtn.TextColor3 = COLORS.Text
+    colorThemeBtn.Font = Enum.Font.SourceSansBold
+    colorThemeBtn.TextSize = 14
+    colorThemeBtn.Text = "Color Theme"
+    colorThemeBtn.Parent = settingsPad
+    colorThemeBtn.LayoutOrder = 1
+    Instance.new("UICorner", colorThemeBtn).CornerRadius = UDim.new(0, 6)
+    
+    -- Add the back button and new theme button to the main guiElements list for fade-out
+    table.insert(guiElements, settingsBackBtn)
+    table.insert(guiElements, colorThemeBtn)
+
+    -- ===================================================
+    -- Color Theme Panel
+    -- ===================================================
+    local ColorThemes = {
+        {Name = "Default", Color = Color3.fromRGB(2, 13, 33)},
+        {Name = "snow", Color = Color3.fromRGB(255, 250, 250)},
+        {Name = "snow2", Color = Color3.fromRGB(238, 233, 233)},
+        {Name = "RosyBrown1", Color = Color3.fromRGB(255, 193, 193)},
+        {Name = "RosyBrown2", Color = Color3.fromRGB(238, 180, 180)},
+        {Name = "snow3", Color = Color3.fromRGB(205, 201, 201)},
+        {Name = "LightCoral", Color = Color3.fromRGB(240, 128, 128)},
+        {Name = "IndianRed1", Color = Color3.fromRGB(255, 106, 106)},
+        {Name = "RosyBrown3", Color = Color3.fromRGB(205, 155, 155)},
+        {Name = "IndianRed2", Color = Color3.fromRGB(238, 99, 99)},
+        {Name = "RosyBrown", Color = Color3.fromRGB(188, 143, 143)},
+        {Name = "brown1", Color = Color3.fromRGB(255, 64, 64)},
+        {Name = "firebrick1", Color = Color3.fromRGB(255, 48, 48)},
+        {Name = "brown2", Color = Color3.fromRGB(238, 59, 59)},
+        {Name = "IndianRed", Color = Color3.fromRGB(205, 92, 92)},
+        {Name = "IndianRed3", Color = Color3.fromRGB(205, 85, 85)},
+        {Name = "firebrick2", Color = Color3.fromRGB(238, 44, 44)},
+        {Name = "snow4", Color = Color3.fromRGB(139, 137, 137)},
+        {Name = "brown3", Color = Color3.fromRGB(205, 51, 51)},
+        {Name = "red", Color = Color3.fromRGB(255, 0, 0)},
+        {Name = "RosyBrown4", Color = Color3.fromRGB(139, 105, 105)},
+        {Name = "firebrick3", Color = Color3.fromRGB(205, 38, 38)},
+        {Name = "red2", Color = Color3.fromRGB(238, 0, 0)},
+        {Name = "firebrick", Color = Color3.fromRGB(178, 34, 34)},
+        {Name = "brown", Color = Color3.fromRGB(165, 42, 42)},
+        {Name = "red3", Color = Color3.fromRGB(205, 0, 0)},
+        {Name = "IndianRed4", Color = Color3.fromRGB(139, 58, 58)},
+        {Name = "brown4", Color = Color3.fromRGB(139, 35, 35)},
+        {Name = "firebrick4", Color = Color3.fromRGB(139, 26, 26)},
+        {Name = "DarkRed", Color = Color3.fromRGB(139, 0, 0)},
+        {Name = "red4", Color = Color3.fromRGB(139, 0, 0)},
+        {Name = "maroon (SVG)", Color = Color3.fromRGB(128, 0, 0)},
+        {Name = "LightPink1", Color = Color3.fromRGB(255, 174, 185)},
+        {Name = "LightPink3", Color = Color3.fromRGB(205, 140, 149)},
+        {Name = "LightPink4", Color = Color3.fromRGB(139, 95, 101)},
+        {Name = "LightPink2", Color = Color3.fromRGB(238, 162, 173)},
+        {Name = "LightPink", Color = Color3.fromRGB(255, 182, 193)},
+        {Name = "pink", Color = Color3.fromRGB(255, 192, 203)},
+        {Name = "crimson", Color = Color3.fromRGB(220, 20, 60)},
+        {Name = "pink1", Color = Color3.fromRGB(255, 181, 197)},
+        {Name = "pink2", Color = Color3.fromRGB(238, 169, 184)},
+        {Name = "pink3", Color = Color3.fromRGB(205, 145, 158)},
+        {Name = "pink4", Color = Color3.fromRGB(139, 99, 108)},
+        {Name = "PaleVioletRed4", Color = Color3.fromRGB(139, 71, 93)},
+        {Name = "PaleVioletRed", Color = Color3.fromRGB(219, 112, 147)},
+        {Name = "PaleVioletRed2", Color = Color3.fromRGB(238, 121, 159)},
+        {Name = "PaleVioletRed1", Color = Color3.fromRGB(255, 130, 171)},
+        {Name = "PaleVioletRed3", Color = Color3.fromRGB(205, 104, 137)},
+        {Name = "LavenderBlush", Color = Color3.fromRGB(255, 240, 245)},
+        {Name = "LavenderBlush3", Color = Color3.fromRGB(205, 193, 197)},
+        {Name = "LavenderBlush2", Color = Color3.fromRGB(238, 224, 229)},
+        {Name = "LavenderBlush4", Color = Color3.fromRGB(139, 131, 134)},
+        {Name = "maroon (X11)", Color = Color3.fromRGB(176, 48, 96)},
+        {Name = "HotPink3", Color = Color3.fromRGB(205, 96, 144)},
+        {Name = "VioletRed3", Color = Color3.fromRGB(205, 50, 120)},
+        {Name = "VioletRed1", Color = Color3.fromRGB(255, 62, 150)},
+        {Name = "VioletRed2", Color = Color3.fromRGB(238, 58, 140)},
+        {Name = "VioletRed4", Color = Color3.fromRGB(139, 34, 82)},
+        {Name = "HotPink2", Color = Color3.fromRGB(238, 106, 167)},
+        {Name = "HotPink1", Color = Color3.fromRGB(255, 110, 180)},
+        {Name = "HotPink4", Color = Color3.fromRGB(139, 58, 98)},
+        {Name = "HotPink", Color = Color3.fromRGB(255, 105, 180)},
+        {Name = "DeepPink", Color = Color3.fromRGB(255, 20, 147)},
+        {Name = "DeepPink2", Color = Color3.fromRGB(238, 18, 137)},
+        {Name = "DeepPink3", Color = Color3.fromRGB(205, 16, 118)},
+        {Name = "DeepPink4", Color = Color3.fromRGB(139, 10, 80)},
+        {Name = "maroon1", Color = Color3.fromRGB(255, 52, 179)},
+        {Name = "maroon2", Color = Color3.fromRGB(238, 48, 167)},
+        {Name = "maroon3", Color = Color3.fromRGB(205, 41, 144)},
+        {Name = "maroon4", Color = Color3.fromRGB(139, 28, 98)},
+        {Name = "MediumVioletRed", Color = Color3.fromRGB(199, 21, 133)},
+        {Name = "VioletRed", Color = Color3.fromRGB(208, 32, 144)},
+        {Name = "orchid2", Color = Color3.fromRGB(238, 122, 233)},
+        {Name = "orchid", Color = Color3.fromRGB(218, 112, 214)},
+        {Name = "orchid1", Color = Color3.fromRGB(255, 131, 250)},
+        {Name = "orchid3", Color = Color3.fromRGB(205, 105, 201)},
+        {Name = "orchid4", Color = Color3.fromRGB(139, 71, 137)},
+        {Name = "thistle1", Color = Color3.fromRGB(255, 225, 255)},
+        {Name = "thistle2", Color = Color3.fromRGB(238, 210, 238)},
+        {Name = "plum1", Color = Color3.fromRGB(255, 187, 255)},
+        {Name = "plum2", Color = Color3.fromRGB(238, 174, 238)},
+        {Name = "thistle", Color = Color3.fromRGB(216, 191, 216)},
+        {Name = "thistle3", Color = Color3.fromRGB(205, 181, 205)},
+        {Name = "plum", Color = Color3.fromRGB(221, 160, 221)},
+        {Name = "violet", Color = Color3.fromRGB(238, 130, 238)},
+        {Name = "plum3", Color = Color3.fromRGB(205, 150, 205)},
+        {Name = "thistle4", Color = Color3.fromRGB(139, 123, 139)},
+        {Name = "fuchsia", Color = Color3.fromRGB(255, 0, 255)},
+        {Name = "magenta", Color = Color3.fromRGB(255, 0, 255)},
+        {Name = "plum4", Color = Color3.fromRGB(139, 102, 139)},
+        {Name = "magenta2", Color = Color3.fromRGB(238, 0, 238)},
+        {Name = "magenta3", Color = Color3.fromRGB(205, 0, 205)},
+        {Name = "DarkMagenta", Color = Color3.fromRGB(139, 0, 139)},
+        {Name = "magenta4", Color = Color3.fromRGB(139, 0, 139)},
+        {Name = "purple (SVG)", Color = Color3.fromRGB(128, 0, 128)},
+        {Name = "MediumOrchid", Color = Color3.fromRGB(186, 85, 211)},
+        {Name = "MediumOrchid1", Color = Color3.fromRGB(224, 102, 255)},
+        {Name = "MediumOrchid2", Color = Color3.fromRGB(209, 95, 238)},
+        {Name = "MediumOrchid3", Color = Color3.fromRGB(180, 82, 205)},
+        {Name = "MediumOrchid4", Color = Color3.fromRGB(122, 55, 139)},
+        {Name = "DarkViolet", Color = Color3.fromRGB(148, 0, 211)},
+        {Name = "DarkOrchid", Color = Color3.fromRGB(153, 50, 204)},
+        {Name = "DarkOrchid1", Color = Color3.fromRGB(191, 62, 255)},
+        {Name = "DarkOrchid3", Color = Color3.fromRGB(154, 50, 205)},
+        {Name = "DarkOrchid2", Color = Color3.fromRGB(178, 58, 238)},
+        {Name = "DarkOrchid4", Color = Color3.fromRGB(104, 34, 139)},
+        {Name = "purple (X11)", Color = Color3.fromRGB(160, 32, 240)},
+        {Name = "indigo", Color = Color3.fromRGB(75, 0, 130)},
+        {Name = "BlueViolet", Color = Color3.fromRGB(138, 43, 226)},
+        {Name = "purple2", Color = Color3.fromRGB(145, 44, 238)},
+        {Name = "purple3", Color = Color3.fromRGB(125, 38, 205)},
+        {Name = "purple4", Color = Color3.fromRGB(85, 26, 139)},
+        {Name = "purple1", Color = Color3.fromRGB(155, 48, 255)},
+        {Name = "MediumPurple", Color = Color3.fromRGB(147, 112, 219)},
+        {Name = "MediumPurple1", Color = Color3.fromRGB(171, 130, 255)},
+        {Name = "MediumPurple2", Color = Color3.fromRGB(159, 121, 238)},
+        {Name = "MediumPurple3", Color = Color3.fromRGB(137, 104, 205)},
+        {Name = "MediumPurple4", Color = Color3.fromRGB(93, 71, 139)},
+        {Name = "DarkSlateBlue", Color = Color3.fromRGB(72, 61, 139)},
+        {Name = "LightSlateBlue", Color = Color3.fromRGB(132, 112, 255)},
+        {Name = "MediumSlateBlue", Color = Color3.fromRGB(123, 104, 238)},
+        {Name = "SlateBlue", Color = Color3.fromRGB(106, 90, 205)},
+        {Name = "SlateBlue1", Color = Color3.fromRGB(131, 111, 255)},
+        {Name = "SlateBlue2", Color = Color3.fromRGB(122, 103, 238)},
+        {Name = "SlateBlue3", Color = Color3.fromRGB(105, 89, 205)},
+        {Name = "SlateBlue4", Color = Color3.fromRGB(71, 60, 139)},
+        {Name = "GhostWhite", Color = Color3.fromRGB(248, 248, 255)},
+        {Name = "lavender", Color = Color3.fromRGB(230, 230, 250)},
+        {Name = "blue", Color = Color3.fromRGB(0, 0, 255)},
+        {Name = "blue2", Color = Color3.fromRGB(0, 0, 238)},
+        {Name = "blue3", Color = Color3.fromRGB(0, 0, 205)},
+        {Name = "MediumBlue", Color = Color3.fromRGB(0, 0, 205)},
+        {Name = "blue4", Color = Color3.fromRGB(0, 0, 139)},
+        {Name = "DarkBlue", Color = Color3.fromRGB(0, 0, 139)},
+        {Name = "MidnightBlue", Color = Color3.fromRGB(25, 25, 112)},
+        {Name = "navy", Color = Color3.fromRGB(0, 0, 128)},
+        {Name = "RoyalBlue", Color = Color3.fromRGB(65, 105, 225)},
+        {Name = "RoyalBlue1", Color = Color3.fromRGB(72, 118, 255)},
+        {Name = "RoyalBlue2", Color = Color3.fromRGB(67, 110, 238)},
+        {Name = "RoyalBlue3", Color = Color3.fromRGB(58, 95, 205)},
+        {Name = "RoyalBlue4", Color = Color3.fromRGB(39, 64, 139)},
+        {Name = "CornflowerBlue", Color = Color3.fromRGB(100, 149, 237)},
+        {Name = "LightSteelBlue", Color = Color3.fromRGB(176, 196, 222)},
+        {Name = "LightSteelBlue1", Color = Color3.fromRGB(202, 225, 255)},
+        {Name = "LightSteelBlue2", Color = Color3.fromRGB(188, 210, 238)},
+        {Name = "LightSteelBlue3", Color = Color3.fromRGB(162, 181, 205)},
+        {Name = "LightSteelBlue4", Color = Color3.fromRGB(110, 123, 139)},
+        {Name = "SlateGray4", Color = Color3.fromRGB(108, 123, 139)},
+        {Name = "SlateGray1", Color = Color3.fromRGB(198, 226, 255)},
+        {Name = "SlateGray2", Color = Color3.fromRGB(185, 211, 238)},
+        {Name = "SlateGray3", Color = Color3.fromRGB(159, 182, 205)},
+        {Name = "LightSlateGray", Color = Color3.fromRGB(119, 136, 153)},
+        {Name = "SlateGray", Color = Color3.fromRGB(112, 128, 144)},
+        {Name = "DodgerBlue", Color = Color3.fromRGB(30, 144, 255)},
+        {Name = "DodgerBlue2", Color = Color3.fromRGB(28, 134, 238)},
+        {Name = "DodgerBlue4", Color = Color3.fromRGB(16, 78, 139)},
+        {Name = "DodgerBlue3", Color = Color3.fromRGB(24, 116, 205)},
+        {Name = "AliceBlue", Color = Color3.fromRGB(240, 248, 255)},
+        {Name = "SteelBlue4", Color = Color3.fromRGB(54, 100, 139)},
+        {Name = "SteelBlue", Color = Color3.fromRGB(70, 130, 180)},
+        {Name = "SteelBlue1", Color = Color3.fromRGB(99, 184, 255)},
+        {Name = "SteelBlue2", Color = Color3.fromRGB(92, 172, 238)},
+        {Name = "SteelBlue3", Color = Color3.fromRGB(79, 148, 205)},
+        {Name = "SkyBlue4", Color = Color3.fromRGB(74, 112, 139)},
+        {Name = "SkyBlue1", Color = Color3.fromRGB(135, 206, 255)},
+        {Name = "SkyBlue2", Color = Color3.fromRGB(126, 192, 238)},
+        {Name = "SkyBlue3", Color = Color3.fromRGB(108, 166, 205)},
+        {Name = "LightSkyBlue", Color = Color3.fromRGB(135, 206, 250)},
+        {Name = "LightSkyBlue4", Color = Color3.fromRGB(96, 123, 139)},
+        {Name = "LightSkyBlue1", Color = Color3.fromRGB(176, 226, 255)},
+        {Name = "LightSkyBlue2", Color = Color3.fromRGB(164, 211, 238)},
+        {Name = "LightSkyBlue3", Color = Color3.fromRGB(141, 182, 205)},
+        {Name = "SkyBlue", Color = Color3.fromRGB(135, 206, 235)},
+        {Name = "LightBlue3", Color = Color3.fromRGB(154, 192, 205)},
+        {Name = "DeepSkyBlue", Color = Color3.fromRGB(0, 191, 255)},
+        {Name = "DeepSkyBlue2", Color = Color3.fromRGB(0, 178, 238)},
+        {Name = "DeepSkyBlue4", Color = Color3.fromRGB(0, 104, 139)},
+        {Name = "DeepSkyBlue3", Color = Color3.fromRGB(0, 154, 205)},
+        {Name = "LightBlue1", Color = Color3.fromRGB(191, 239, 255)},
+        {Name = "LightBlue2", Color = Color3.fromRGB(178, 223, 238)},
+        {Name = "LightBlue", Color = Color3.fromRGB(173, 216, 230)},
+        {Name = "LightBlue4", Color = Color3.fromRGB(104, 131, 139)},
+        {Name = "PowderBlue", Color = Color3.fromRGB(176, 224, 230)},
+        {Name = "CadetBlue1", Color = Color3.fromRGB(152, 245, 255)},
+        {Name = "CadetBlue2", Color = Color3.fromRGB(142, 229, 238)},
+        {Name = "CadetBlue3", Color = Color3.fromRGB(122, 197, 205)},
+        {Name = "CadetBlue4", Color = Color3.fromRGB(83, 134, 139)},
+        {Name = "turquoise1", Color = Color3.fromRGB(0, 245, 255)},
+        {Name = "turquoise2", Color = Color3.fromRGB(0, 229, 238)},
+        {Name = "turquoise3", Color = Color3.fromRGB(0, 197, 205)},
+        {Name = "turquoise4", Color = Color3.fromRGB(0, 134, 139)},
+        {Name = "CadetBlue", Color = Color3.fromRGB(95, 158, 160)},
+        {Name = "DarkTurquoise", Color = Color3.fromRGB(0, 206, 209)},
+        {Name = "azure", Color = Color3.fromRGB(240, 255, 255)},
+        {Name = "LightCyan", Color = Color3.fromRGB(224, 255, 255)},
+        {Name = "azure2", Color = Color3.fromRGB(224, 238, 238)},
+        {Name = "LightCyan2", Color = Color3.fromRGB(209, 238, 238)},
+        {Name = "PaleTurquoise1", Color = Color3.fromRGB(187, 255, 255)},
+        {Name = "PaleTurquoise", Color = Color3.fromRGB(175, 238, 238)},
+        {Name = "PaleTurquoise2", Color = Color3.fromRGB(174, 238, 238)},
+        {Name = "DarkSlateGray1", Color = Color3.fromRGB(151, 255, 255)},
+        {Name = "azure3", Color = Color3.fromRGB(193, 205, 205)},
+        {Name = "LightCyan3", Color = Color3.fromRGB(180, 205, 205)},
+        {Name = "DarkSlateGray2", Color = Color3.fromRGB(141, 238, 238)},
+        {Name = "PaleTurquoise3", Color = Color3.fromRGB(150, 205, 205)},
+        {Name = "DarkSlateGray3", Color = Color3.fromRGB(121, 205, 205)},
+        {Name = "azure4", Color = Color3.fromRGB(131, 139, 139)},
+        {Name = "LightCyan4", Color = Color3.fromRGB(122, 139, 139)},
+        {Name = "aqua", Color = Color3.fromRGB(0, 255, 255)},
+        {Name = "cyan", Color = Color3.fromRGB(0, 255, 255)},
+        {Name = "PaleTurquoise4", Color = Color3.fromRGB(102, 139, 139)},
+        {Name = "cyan2", Color = Color3.fromRGB(0, 238, 238)},
+        {Name = "DarkSlateGray4", Color = Color3.fromRGB(82, 139, 139)},
+        {Name = "cyan3", Color = Color3.fromRGB(0, 205, 205)},
+        {Name = "cyan4", Color = Color3.fromRGB(0, 139, 139)},
+        {Name = "DarkCyan", Color = Color3.fromRGB(0, 139, 139)},
+        {Name = "teal", Color = Color3.fromRGB(0, 128, 128)},
+        {Name = "DarkSlateGray", Color = Color3.fromRGB(47, 79, 79)},
+        {Name = "MediumTurquoise", Color = Color3.fromRGB(72, 209, 204)},
+        {Name = "LightSeaGreen", Color = Color3.fromRGB(32, 178, 170)},
+        {Name = "turquoise", Color = Color3.fromRGB(64, 224, 208)},
+        {Name = "aquamarine4", Color = Color3.fromRGB(69, 139, 116)},
+        {Name = "aquamarine", Color = Color3.fromRGB(127, 255, 212)},
+        {Name = "aquamarine2", Color = Color3.fromRGB(118, 238, 198)},
+        {Name = "aquamarine3", Color = Color3.fromRGB(102, 205, 170)},
+        {Name = "MediumAquamarine", Color = Color3.fromRGB(102, 205, 170)},
+        {Name = "MediumSpringGreen", Color = Color3.fromRGB(0, 250, 154)},
+        {Name = "MintCream", Color = Color3.fromRGB(245, 255, 250)},
+        {Name = "SpringGreen", Color = Color3.fromRGB(0, 255, 127)},
+        {Name = "SpringGreen2", Color = Color3.fromRGB(0, 238, 118)},
+        {Name = "SpringGreen3", Color = Color3.fromRGB(0, 205, 102)},
+        {Name = "SpringGreen4", Color = Color3.fromRGB(0, 139, 69)},
+        {Name = "MediumSeaGreen", Color = Color3.fromRGB(60, 179, 113)},
+        {Name = "SeaGreen", Color = Color3.fromRGB(46, 139, 87)},
+        {Name = "SeaGreen3", Color = Color3.fromRGB(67, 205, 128)},
+        {Name = "SeaGreen1", Color = Color3.fromRGB(84, 255, 159)},
+        {Name = "SeaGreen4", Color = Color3.fromRGB(46, 139, 87)},
+        {Name = "SeaGreen2", Color = Color3.fromRGB(78, 238, 148)},
+        {Name = "MediumForestGreen", Color = Color3.fromRGB(50, 129, 75)},
+        {Name = "honeydew", Color = Color3.fromRGB(240, 255, 240)},
+        {Name = "honeydew2", Color = Color3.fromRGB(224, 238, 224)},
+        {Name = "DarkSeaGreen1", Color = Color3.fromRGB(193, 255, 193)},
+        {Name = "DarkSeaGreen2", Color = Color3.fromRGB(180, 238, 180)},
+        {Name = "PaleGreen1", Color = Color3.fromRGB(154, 255, 154)},
+        {Name = "PaleGreen", Color = Color3.fromRGB(152, 251, 152)},
+        {Name = "honeydew3", Color = Color3.fromRGB(193, 205, 193)},
+        {Name = "LightGreen", Color = Color3.fromRGB(144, 238, 144)},
+        {Name = "PaleGreen2", Color = Color3.fromRGB(144, 238, 144)},
+        {Name = "DarkSeaGreen3", Color = Color3.fromRGB(155, 205, 155)},
+        {Name = "DarkSeaGreen", Color = Color3.fromRGB(143, 188, 143)},
+        {Name = "PaleGreen3", Color = Color3.fromRGB(124, 205, 124)},
+        {Name = "honeydew4", Color = Color3.fromRGB(131, 139, 131)},
+        {Name = "green1", Color = Color3.fromRGB(0, 255, 0)},
+        {Name = "lime", Color = Color3.fromRGB(0, 255, 0)},
+        {Name = "LimeGreen", Color = Color3.fromRGB(50, 205, 50)},
+        {Name = "DarkSeaGreen4", Color = Color3.fromRGB(105, 139, 105)},
+        {Name = "green2", Color = Color3.fromRGB(0, 238, 0)},
+        {Name = "PaleGreen4", Color = Color3.fromRGB(84, 139, 84)},
+        {Name = "green3", Color = Color3.fromRGB(0, 205, 0)},
+        {Name = "ForestGreen", Color = Color3.fromRGB(34, 139, 34)},
+        {Name = "green4", Color = Color3.fromRGB(0, 139, 0)},
+        {Name = "green", Color = Color3.fromRGB(0, 128, 0)},
+        {Name = "DarkGreen", Color = Color3.fromRGB(0, 100, 0)},
+        {Name = "LawnGreen", Color = Color3.fromRGB(124, 252, 0)},
+        {Name = "chartreuse", Color = Color3.fromRGB(127, 255, 0)},
+        {Name = "chartreuse2", Color = Color3.fromRGB(118, 238, 0)},
+        {Name = "chartreuse3", Color = Color3.fromRGB(102, 205, 0)},
+        {Name = "chartreuse4", Color = Color3.fromRGB(69, 139, 0)},
+        {Name = "GreenYellow", Color = Color3.fromRGB(173, 255, 47)},
+        {Name = "DarkOliveGreen3", Color = Color3.fromRGB(162, 205, 90)},
+        {Name = "DarkOliveGreen1", Color = Color3.fromRGB(202, 255, 112)},
+        {Name = "DarkOliveGreen2", Color = Color3.fromRGB(188, 238, 104)},
+        {Name = "DarkOliveGreen4", Color = Color3.fromRGB(110, 139, 61)},
+        {Name = "DarkOliveGreen", Color = Color3.fromRGB(85, 107, 47)},
+        {Name = "OliveDrab", Color = Color3.fromRGB(107, 142, 35)},
+        {Name = "OliveDrab1", Color = Color3.fromRGB(192, 255, 62)},
+        {Name = "OliveDrab2", Color = Color3.fromRGB(179, 238, 58)},
+        {Name = "OliveDrab3", Color = Color3.fromRGB(154, 205, 50)},
+        {Name = "YellowGreen", Color = Color3.fromRGB(154, 205, 50)},
+        {Name = "OliveDrab4", Color = Color3.fromRGB(105, 139, 34)},
+        {Name = "ivory", Color = Color3.fromRGB(255, 255, 240)},
+        {Name = "LightYellow", Color = Color3.fromRGB(255, 255, 224)},
+        {Name = "beige", Color = Color3.fromRGB(245, 245, 220)},
+        {Name = "ivory2", Color = Color3.fromRGB(238, 238, 224)},
+        {Name = "LightGoldenrodYellow", Color = Color3.fromRGB(250, 250, 210)},
+        {Name = "LightYellow2", Color = Color3.fromRGB(238, 238, 209)},
+        {Name = "ivory3", Color = Color3.fromRGB(205, 205, 193)},
+        {Name = "LightYellow3", Color = Color3.fromRGB(205, 205, 180)},
+        {Name = "ivory4", Color = Color3.fromRGB(139, 139, 131)},
+        {Name = "LightYellow4", Color = Color3.fromRGB(139, 139, 122)},
+        {Name = "yellow", Color = Color3.fromRGB(255, 255, 0)},
+        {Name = "yellow2", Color = Color3.fromRGB(238, 238, 0)},
+        {Name = "yellow3", Color = Color3.fromRGB(205, 205, 0)},
+        {Name = "yellow4", Color = Color3.fromRGB(139, 139, 0)},
+        {Name = "olive", Color = Color3.fromRGB(128, 128, 0)},
+        {Name = "DarkKhaki", Color = Color3.fromRGB(189, 183, 107)},
+        {Name = "khaki2", Color = Color3.fromRGB(238, 230, 133)},
+        {Name = "LemonChiffon4", Color = Color3.fromRGB(139, 137, 112)},
+        {Name = "khaki1", Color = Color3.fromRGB(255, 246, 143)},
+        {Name = "khaki3", Color = Color3.fromRGB(205, 198, 115)},
+        {Name = "khaki4", Color = Color3.fromRGB(139, 134, 78)},
+        {Name = "PaleGoldenrod", Color = Color3.fromRGB(238, 232, 170)},
+        {Name = "LemonChiffon", Color = Color3.fromRGB(255, 250, 205)},
+        {Name = "khaki", Color = Color3.fromRGB(240, 230, 140)},
+        {Name = "LemonChiffon3", Color = Color3.fromRGB(205, 201, 165)},
+        {Name = "LemonChiffon2", Color = Color3.fromRGB(238, 233, 191)},
+        {Name = "MediumGoldenRod", Color = Color3.fromRGB(209, 193, 102)},
+        {Name = "cornsilk4", Color = Color3.fromRGB(139, 136, 120)},
+        {Name = "gold", Color = Color3.fromRGB(255, 215, 0)},
+        {Name = "gold2", Color = Color3.fromRGB(238, 201, 0)},
+        {Name = "gold3", Color = Color3.fromRGB(205, 173, 0)},
+        {Name = "gold4", Color = Color3.fromRGB(139, 117, 0)},
+        {Name = "LightGoldenrod", Color = Color3.fromRGB(238, 221, 130)},
+        {Name = "LightGoldenrod4", Color = Color3.fromRGB(139, 129, 76)},
+        {Name = "LightGoldenrod1", Color = Color3.fromRGB(255, 236, 139)},
+        {Name = "LightGoldenrod3", Color = Color3.fromRGB(205, 190, 112)},
+        {Name = "LightGoldenrod2", Color = Color3.fromRGB(238, 220, 130)},
+        {Name = "cornsilk3", Color = Color3.fromRGB(205, 200, 177)},
+        {Name = "cornsilk2", Color = Color3.fromRGB(238, 232, 205)},
+        {Name = "cornsilk", Color = Color3.fromRGB(255, 248, 220)},
+        {Name = "goldenrod", Color = Color3.fromRGB(218, 165, 32)},
+        {Name = "goldenrod1", Color = Color3.fromRGB(255, 193, 37)},
+        {Name = "goldenrod2", Color = Color3.fromRGB(238, 180, 34)},
+        {Name = "goldenrod3", Color = Color3.fromRGB(205, 155, 29)},
+        {Name = "goldenrod4", Color = Color3.fromRGB(139, 105, 20)},
+        {Name = "DarkGoldenrod", Color = Color3.fromRGB(184, 134, 11)},
+        {Name = "DarkGoldenrod1", Color = Color3.fromRGB(255, 185, 15)},
+        {Name = "DarkGoldenrod2", Color = Color3.fromRGB(238, 173, 14)},
+        {Name = "DarkGoldenrod3", Color = Color3.fromRGB(205, 149, 12)},
+        {Name = "DarkGoldenrod4", Color = Color3.fromRGB(139, 101, 8)},
+        {Name = "FloralWhite", Color = Color3.fromRGB(255, 250, 240)},
+        {Name = "wheat2", Color = Color3.fromRGB(238, 216, 174)},
+        {Name = "OldLace", Color = Color3.fromRGB(253, 245, 230)},
+        {Name = "wheat", Color = Color3.fromRGB(245, 222, 179)},
+        {Name = "wheat1", Color = Color3.fromRGB(255, 231, 186)},
+        {Name = "wheat3", Color = Color3.fromRGB(205, 186, 150)},
+        {Name = "orange", Color = Color3.fromRGB(255, 165, 0)},
+        {Name = "orange2", Color = Color3.fromRGB(238, 154, 0)},
+        {Name = "orange3", Color = Color3.fromRGB(205, 133, 0)},
+        {Name = "orange4", Color = Color3.fromRGB(139, 90, 0)},
+        {Name = "wheat4", Color = Color3.fromRGB(139, 126, 102)},
+        {Name = "moccasin", Color = Color3.fromRGB(255, 228, 181)},
+        {Name = "PapayaWhip", Color = Color3.fromRGB(255, 239, 213)},
+        {Name = "NavajoWhite3", Color = Color3.fromRGB(205, 179, 139)},
+        {Name = "BlanchedAlmond", Color = Color3.fromRGB(255, 235, 205)},
+        {Name = "NavajoWhite", Color = Color3.fromRGB(255, 222, 173)},
+        {Name = "NavajoWhite2", Color = Color3.fromRGB(238, 207, 161)},
+        {Name = "NavajoWhite4", Color = Color3.fromRGB(139, 121, 94)},
+        {Name = "AntiqueWhite4", Color = Color3.fromRGB(139, 131, 120)},
+        {Name = "AntiqueWhite", Color = Color3.fromRGB(250, 235, 215)},
+        {Name = "tan", Color = Color3.fromRGB(210, 180, 140)},
+        {Name = "bisque4", Color = Color3.fromRGB(139, 125, 107)},
+        {Name = "burlywood", Color = Color3.fromRGB(222, 184, 135)},
+        {Name = "AntiqueWhite2", Color = Color3.fromRGB(238, 223, 204)},
+        {Name = "burlywood1", Color = Color3.fromRGB(255, 211, 155)},
+        {Name = "burlywood3", Color = Color3.fromRGB(205, 170, 125)},
+        {Name = "burlywood2", Color = Color3.fromRGB(238, 197, 145)},
+        {Name = "AntiqueWhite1", Color = Color3.fromRGB(255, 239, 219)},
+        {Name = "burlywood4", Color = Color3.fromRGB(139, 115, 85)},
+        {Name = "AntiqueWhite3", Color = Color3.fromRGB(205, 192, 176)},
+        {Name = "DarkOrange", Color = Color3.fromRGB(255, 140, 0)},
+        {Name = "bisque2", Color = Color3.fromRGB(238, 213, 183)},
+        {Name = "bisque", Color = Color3.fromRGB(255, 228, 196)},
+        {Name = "bisque3", Color = Color3.fromRGB(205, 183, 158)},
+        {Name = "DarkOrange1", Color = Color3.fromRGB(255, 127, 0)},
+        {Name = "linen", Color = Color3.fromRGB(250, 240, 230)},
+        {Name = "DarkOrange2", Color = Color3.fromRGB(238, 118, 0)},
+        {Name = "DarkOrange3", Color = Color3.fromRGB(205, 102, 0)},
+        {Name = "DarkOrange4", Color = Color3.fromRGB(139, 69, 0)},
+        {Name = "peru", Color = Color3.fromRGB(205, 133, 63)},
+        {Name = "tan1", Color = Color3.fromRGB(255, 165, 79)},
+        {Name = "tan2", Color = Color3.fromRGB(238, 154, 73)},
+        {Name = "tan3", Color = Color3.fromRGB(205, 133, 63)},
+        {Name = "tan4", Color = Color3.fromRGB(139, 90, 43)},
+        {Name = "PeachPuff", Color = Color3.fromRGB(255, 218, 185)},
+        {Name = "PeachPuff4", Color = Color3.fromRGB(139, 119, 101)},
+        {Name = "PeachPuff2", Color = Color3.fromRGB(238, 203, 173)},
+        {Name = "PeachPuff3", Color = Color3.fromRGB(205, 175, 149)},
+        {Name = "SandyBrown", Color = Color3.fromRGB(244, 164, 96)},
+        {Name = "seashell4", Color = Color3.fromRGB(139, 134, 130)},
+        {Name = "seashell2", Color = Color3.fromRGB(238, 229, 222)},
+        {Name = "seashell3", Color = Color3.fromRGB(205, 197, 191)},
+        {Name = "chocolate", Color = Color3.fromRGB(210, 105, 30)},
+        {Name = "chocolate1", Color = Color3.fromRGB(255, 127, 36)},
+        {Name = "chocolate2", Color = Color3.fromRGB(238, 118, 33)},
+        {Name = "chocolate3", Color = Color3.fromRGB(205, 102, 29)},
+        {Name = "chocolate4", Color = Color3.fromRGB(139, 69, 19)},
+        {Name = "SaddleBrown", Color = Color3.fromRGB(139, 69, 19)},
+        {Name = "seashell", Color = Color3.fromRGB(255, 245, 238)},
+        {Name = "sienna4", Color = Color3.fromRGB(139, 71, 38)},
+        {Name = "sienna", Color = Color3.fromRGB(160, 82, 45)},
+        {Name = "sienna1", Color = Color3.fromRGB(255, 130, 71)},
+        {Name = "sienna2", Color = Color3.fromRGB(238, 121, 66)},
+        {Name = "sienna3", Color = Color3.fromRGB(205, 104, 57)},
+        {Name = "LightSalmon3", Color = Color3.fromRGB(205, 129, 98)},
+        {Name = "LightSalmon", Color = Color3.fromRGB(255, 160, 122)},
+        {Name = "LightSalmon4", Color = Color3.fromRGB(139, 87, 66)},
+        {Name = "LightSalmon2", Color = Color3.fromRGB(238, 149, 114)},
+        {Name = "coral", Color = Color3.fromRGB(255, 127, 80)},
+        {Name = "OrangeRed", Color = Color3.fromRGB(255, 69, 0)},
+        {Name = "OrangeRed2", Color = Color3.fromRGB(238, 64, 0)},
+        {Name = "OrangeRed3", Color = Color3.fromRGB(205, 55, 0)},
+        {Name = "OrangeRed4", Color = Color3.fromRGB(139, 37, 0)},
+        {Name = "DarkSalmon", Color = Color3.fromRGB(233, 150, 122)},
+        {Name = "salmon1", Color = Color3.fromRGB(255, 140, 105)},
+        {Name = "salmon2", Color = Color3.fromRGB(238, 130, 98)},
+        {Name = "salmon3", Color = Color3.fromRGB(205, 112, 84)},
+        {Name = "salmon4", Color = Color3.fromRGB(139, 76, 57)},
+        {Name = "coral1", Color = Color3.fromRGB(255, 114, 86)},
+        {Name = "coral2", Color = Color3.fromRGB(238, 106, 80)},
+        {Name = "coral3", Color = Color3.fromRGB(205, 91, 69)},
+        {Name = "coral4", Color = Color3.fromRGB(139, 62, 47)},
+        {Name = "tomato4", Color = Color3.fromRGB(139, 54, 38)},
+        {Name = "tomato", Color = Color3.fromRGB(255, 99, 71)},
+        {Name = "tomato2", Color = Color3.fromRGB(238, 92, 66)},
+        {Name = "tomato3", Color = Color3.fromRGB(205, 79, 57)},
+        {Name = "MistyRose4", Color = Color3.fromRGB(139, 125, 123)},
+        {Name = "MistyRose2", Color = Color3.fromRGB(238, 213, 210)},
+        {Name = "MistyRose", Color = Color3.fromRGB(255, 228, 225)},
+        {Name = "salmon", Color = Color3.fromRGB(250, 128, 114)},
+        {Name = "MistyRose3", Color = Color3.fromRGB(205, 183, 181)},
+        {Name = "white", Color = Color3.fromRGB(255, 255, 255)},
+        {Name = "gray99", Color = Color3.fromRGB(252, 252, 252)},
+        {Name = "gray98", Color = Color3.fromRGB(250, 250, 250)},
+        {Name = "gray97", Color = Color3.fromRGB(247, 247, 247)},
+        {Name = "gray96", Color = Color3.fromRGB(245, 245, 245)},
+        {Name = "WhiteSmoke", Color = Color3.fromRGB(245, 245, 245)},
+        {Name = "gray95", Color = Color3.fromRGB(242, 242, 242)},
+        {Name = "gray94", Color = Color3.fromRGB(240, 240, 240)},
+        {Name = "gray93", Color = Color3.fromRGB(237, 237, 237)},
+        {Name = "gray92", Color = Color3.fromRGB(235, 235, 235)},
+        {Name = "gray91", Color = Color3.fromRGB(232, 232, 232)},
+        {Name = "gray90", Color = Color3.fromRGB(229, 229, 229)},
+        {Name = "gray89", Color = Color3.fromRGB(227, 227, 227)},
+        {Name = "gray88", Color = Color3.fromRGB(224, 224, 224)},
+        {Name = "gray87", Color = Color3.fromRGB(222, 222, 222)},
+        {Name = "gainsboro", Color = Color3.fromRGB(220, 220, 220)},
+        {Name = "gray86", Color = Color3.fromRGB(219, 219, 219)},
+        {Name = "gray85", Color = Color3.fromRGB(217, 217, 217)},
+        {Name = "gray84", Color = Color3.fromRGB(214, 214, 214)},
+        {Name = "gray83", Color = Color3.fromRGB(212, 212, 212)},
+        {Name = "LightGray", Color = Color3.fromRGB(211, 211, 211)},
+        {Name = "gray82", Color = Color3.fromRGB(209, 209, 209)},
+        {Name = "gray81", Color = Color3.fromRGB(207, 207, 207)},
+        {Name = "gray80", Color = Color3.fromRGB(204, 204, 204)},
+        {Name = "gray79", Color = Color3.fromRGB(201, 201, 201)},
+        {Name = "gray78", Color = Color3.fromRGB(199, 199, 199)},
+        {Name = "gray77", Color = Color3.fromRGB(196, 196, 196)},
+        {Name = "gray76", Color = Color3.fromRGB(194, 194, 194)},
+        {Name = "silver", Color = Color3.fromRGB(192, 192, 192)},
+        {Name = "gray75", Color = Color3.fromRGB(191, 191, 191)},
+        {Name = "gray74", Color = Color3.fromRGB(189, 189, 189)},
+        {Name = "gray73", Color = Color3.fromRGB(186, 186, 186)},
+        {Name = "gray72", Color = Color3.fromRGB(184, 184, 184)},
+        {Name = "gray71", Color = Color3.fromRGB(181, 181, 181)},
+        {Name = "gray70", Color = Color3.fromRGB(179, 179, 179)},
+        {Name = "gray69", Color = Color3.fromRGB(176, 176, 176)},
+        {Name = "gray68", Color = Color3.fromRGB(173, 173, 173)},
+        {Name = "gray67", Color = Color3.fromRGB(171, 171, 171)},
+        {Name = "DarkGray", Color = Color3.fromRGB(169, 169, 169)},
+        {Name = "gray66", Color = Color3.fromRGB(168, 168, 168)},
+        {Name = "gray65", Color = Color3.fromRGB(166, 166, 166)},
+        {Name = "gray64", Color = Color3.fromRGB(163, 163, 163)},
+        {Name = "gray63", Color = Color3.fromRGB(161, 161, 161)},
+        {Name = "gray62", Color = Color3.fromRGB(158, 158, 158)},
+        {Name = "gray61", Color = Color3.fromRGB(156, 156, 156)},
+        {Name = "gray60", Color = Color3.fromRGB(153, 153, 153)},
+        {Name = "gray59", Color = Color3.fromRGB(150, 150, 150)},
+        {Name = "gray58", Color = Color3.fromRGB(148, 148, 148)},
+        {Name = "gray57", Color = Color3.fromRGB(145, 145, 145)},
+        {Name = "gray56", Color = Color3.fromRGB(143, 143, 143)},
+        {Name = "gray55", Color = Color3.fromRGB(140, 140, 140)},
+        {Name = "gray54", Color = Color3.fromRGB(138, 138, 138)},
+        {Name = "gray53", Color = Color3.fromRGB(135, 135, 135)},
+        {Name = "gray52", Color = Color3.fromRGB(133, 133, 133)},
+        {Name = "gray51", Color = Color3.fromRGB(130, 130, 130)},
+        {Name = "fractal", Color = Color3.fromRGB(128, 128, 128)},
+        {Name = "gray50", Color = Color3.fromRGB(127, 127, 127)},
+        {Name = "gray", Color = Color3.fromRGB(126, 126, 126)},
+        {Name = "gray49", Color = Color3.fromRGB(125, 125, 125)},
+        {Name = "gray48", Color = Color3.fromRGB(122, 122, 122)},
+        {Name = "gray47", Color = Color3.fromRGB(120, 120, 120)},
+        {Name = "gray46", Color = Color3.fromRGB(117, 117, 117)},
+        {Name = "gray45", Color = Color3.fromRGB(115, 115, 115)},
+        {Name = "gray44", Color = Color3.fromRGB(112, 112, 112)},
+        {Name = "gray43", Color = Color3.fromRGB(110, 110, 110)},
+        {Name = "gray42", Color = Color3.fromRGB(107, 107, 107)},
+        {Name = "DimGray", Color = Color3.fromRGB(105, 105, 105)},
+        {Name = "gray40", Color = Color3.fromRGB(102, 102, 102)},
+        {Name = "gray39", Color = Color3.fromRGB(99, 99, 99)},
+        {Name = "gray38", Color = Color3.fromRGB(97, 97, 97)},
+        {Name = "gray37", Color = Color3.fromRGB(94, 94, 94)},
+        {Name = "gray36", Color = Color3.fromRGB(92, 92, 92)},
+        {Name = "gray35", Color = Color3.fromRGB(89, 89, 89)},
+        {Name = "gray34", Color = Color3.fromRGB(87, 87, 87)},
+        {Name = "gray33", Color = Color3.fromRGB(84, 84, 84)},
+        {Name = "gray32", Color = Color3.fromRGB(82, 82, 82)},
+        {Name = "gray31", Color = Color3.fromRGB(79, 79, 79)},
+        {Name = "gray30", Color = Color3.fromRGB(77, 77, 77)},
+        {Name = "gray29", Color = Color3.fromRGB(74, 74, 74)},
+        {Name = "gray28", Color = Color3.fromRGB(71, 71, 71)},
+        {Name = "gray27", Color = Color3.fromRGB(69, 69, 69)},
+        {Name = "gray26", Color = Color3.fromRGB(66, 66, 66)},
+        {Name = "gray25", Color = Color3.fromRGB(64, 64, 64)},
+        {Name = "gray24", Color = Color3.fromRGB(61, 61, 61)},
+        {Name = "gray23", Color = Color3.fromRGB(59, 59, 59)},
+        {Name = "gray22", Color = Color3.fromRGB(56, 56, 56)},
+        {Name = "gray21", Color = Color3.fromRGB(54, 54, 54)},
+        {Name = "gray20", Color = Color3.fromRGB(51, 51, 51)},
+        {Name = "gray19", Color = Color3.fromRGB(48, 48, 48)},
+        {Name = "gray18", Color = Color3.fromRGB(46, 46, 46)},
+        {Name = "gray17", Color = Color3.fromRGB(43, 43, 43)},
+        {Name = "gray16", Color = Color3.fromRGB(41, 41, 41)},
+        {Name = "gray15", Color = Color3.fromRGB(38, 38, 38)},
+        {Name = "gray14", Color = Color3.fromRGB(36, 36, 36)},
+        {Name = "gray13", Color = Color3.fromRGB(33, 33, 33)},
+        {Name = "gray12", Color = Color3.fromRGB(31, 31, 31)},
+        {Name = "gray11", Color = Color3.fromRGB(28, 28, 28)},
+        {Name = "gray10", Color = Color3.fromRGB(26, 26, 26)},
+        {Name = "gray9", Color = Color3.fromRGB(23, 23, 23)},
+        {Name = "gray8", Color = Color3.fromRGB(20, 20, 20)},
+        {Name = "gray7", Color = Color3.fromRGB(18, 18, 18)},
+        {Name = "gray6", Color = Color3.fromRGB(15, 15, 15)},
+        {Name = "gray5", Color = Color3.fromRGB(13, 13, 13)},
+        {Name = "gray4", Color = Color3.fromRGB(10, 10, 10)},
+        {Name = "gray3", Color = Color3.fromRGB(8, 8, 8)},
+        {Name = "gray2", Color = Color3.fromRGB(5, 5, 5)},
+        {Name = "gray1", Color = Color3.fromRGB(3, 3, 3)},
+        {Name = "black", Color = Color3.fromRGB(0, 0, 0)},
+    }
+    
+    -- Helper function to get contrasting text color
+    local function getContrastingTextColor(color)
+        -- Using luminance formula
+        local luminance = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B)
+        if luminance > 0.5 then
+            return Color3.new(0, 0, 0) -- Black text for light colors
+        else
+            return Color3.new(1, 1, 1) -- White text for dark colors
+        end
+    end
+    
+    -- Function to apply the theme
+    local function ApplyTheme(newColor)
+        local darkerColor = newColor:Lerp(Color3.new(0,0,0), 0.3)
+        local panelColor = newColor:Lerp(Color3.new(0,0,0), 0.1)
+        local buttonColor = newColor:Lerp(Color3.new(0,0,0), 0.2)
+        local mainButtonColor = newColor:Lerp(Color3.new(0.1, 0.1, 0.1), 0.4)
+        local colorListBg = panelColor:Lerp(Color3.new(0,0,0), 0.1) -- Slightly darker for the color list bg
+        
+        -- Get contrasting text color
+        local textColor = getContrastingTextColor(newColor)
+        local darkTextColor = getContrastingTextColor(darkerColor)
+        
+        -- Update global colors table
+        COLORS.Main = newColor
+        COLORS.TitleBar = darkerColor
+        COLORS.Text = darkTextColor -- Update main text color based on title bar
+        
+        -- Apply to main frames
+        TweenService:Create(MainFrame, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
+        TweenService:Create(Content, TWEEN_INFO, {BackgroundColor3 = newColor}):Play()
+        TweenService:Create(TitleBar, TWEEN_INFO, {BackgroundColor3 = darkerColor}):Play()
+        
+        -- Apply to text
+        TweenService:Create(Title, TWEEN_INFO, {TextColor3 = darkTextColor}):Play()
+        TweenService:Create(Label, TWEEN_INFO, {TextColor3 = textColor}):Play()
+
+        -- Apply to panels
+        TweenService:Create(slidePanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
+        TweenService:Create(FunPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
+        TweenService:Create(SettingsPanel, TWEEN_INFO, {BackgroundColor3 = panelColor}):Play()
+        
+        -- Apply to main buttons
+        TweenService:Create(candyLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+        TweenService:Create(funLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+        TweenService:Create(settingsLauncher, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+        
+        -- Apply to panel back buttons
+        local candyBackBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChildOfClass("TextButton")
+        local funBackBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChildOfClass("TextButton")
+        local colorListBackBtn = SettingsPanel and SettingsPanel:FindFirstChild("ColorListFrame") and SettingsPanel.ColorListFrame:FindFirstChild("ColorListBackButton") -- Find color back button
+        
+        if candyBackBtn then TweenService:Create(candyBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+        if funBackBtn then TweenService:Create(funBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end
+        TweenService:Create(settingsBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play()
+        TweenService:Create(colorThemeBtn, TWEEN_INFO, {BackgroundColor3 = mainButtonColor, TextColor3 = getContrastingTextColor(mainButtonColor)}):Play()
+        if colorListBackBtn then TweenService:Create(colorListBackBtn, TWEEN_INFO, {BackgroundColor3 = darkerColor, TextColor3 = darkTextColor}):Play() end -- Update color list back button
+        
+        -- Update Candy panel buttons
+        local startBtn = slidePanel and slidePanel:FindFirstChild("pad") and slidePanel.pad:FindFirstChild("Start Auto-Farm")
+        if startBtn then TweenService:Create(startBtn, TWEEN_INFO, {BackgroundColor3 = buttonColor, TextColor3 = getContrastingTextColor(buttonColor)}):Play() end
+        
+        -- Update Fun panel buttons
+        local stealBtn = FunPanel and FunPanel:FindFirstChild("funPad") and FunPanel.funPad:FindFirstChild("Start Stealing Brainrots")
+        if stealBtn then
+            -- Only update color if inactive
+            if not BrainrotStealer.IsRunning() then
+                COLORS.ButtonBrainrotInactive = buttonColor:Lerp(Color3.new(0,0,0), 0.2)
+                TweenService:Create(stealBtn, TWEEN_INFO, {BackgroundColor3 = COLORS.ButtonBrainrotInactive, TextColor3 = getContrastingTextColor(COLORS.ButtonBrainrotInactive)}):Play()
+            end
+        end
+        
+        -- Update color list frame background
+        local colorListFrame = SettingsPanel and SettingsPanel:FindFirstChild("ColorListFrame")
+        if colorListFrame then TweenService:Create(colorListFrame, TWEEN_INFO, {BackgroundColor3 = colorListBg}):Play() end
+    end
+    
+    -- Create the scrolling frame for colors
+    local colorListFrame = Instance.new("ScrollingFrame")
+    colorListFrame.Name = "ColorListFrame"
+    colorListFrame.Size = UDim2.new(1, 0, 1, 0)
+    colorListFrame.Position = UDim2.new(0, 0, 0, 0)
+    colorListFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+    colorListFrame.BorderSizePixel = 0
+    colorListFrame.BackgroundTransparency = 0
+    colorListFrame.CanvasSize = UDim2.new(0, 0, 0, 0) -- Will be set by layout
+    colorListFrame.ScrollBarThickness = 6
+    colorListFrame.Visible = false -- Hidden by default
+    colorListFrame.ZIndex = 5 -- Ensure it draws on top of settingsPad elements
+    colorListFrame.Parent = SettingsPanel
+    
+    local colorListLayout = Instance.new("UIListLayout")
+    colorListLayout.Padding = UDim.new(0, 5)
+    colorListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    colorListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    colorListLayout.Parent = colorListFrame
+    
+    -- Create the "Back" button for the color list
+    local colorListBackBtn = Instance.new("TextButton")
+    colorListBackBtn.Name = "ColorListBackButton"
+    colorListBackBtn.Size = UDim2.new(0, 220, 0, 36)
+    colorListBackBtn.BackgroundColor3 = COLORS.TitleBar
+    colorListBackBtn.TextColor3 = COLORS.Text
+    colorListBackBtn.Font = Enum.Font.SourceSansBold
+    colorListBackBtn.TextSize = 14
+    colorListBackBtn.Text = "← Back to Settings"
+    colorListBackBtn.LayoutOrder = 0 -- At the top
+    colorListBackBtn.Parent = colorListFrame
+    Instance.new("UICorner", colorListBackBtn).CornerRadius = UDim.new(0, 6)
+    table.insert(guiElements, colorListBackBtn) -- Add to fade list
+
+    -- Populate the color list
+    for _, theme in ipairs(ColorThemes) do
+        local colorButton = Instance.new("TextButton")
+        colorButton.Name = theme.Name
+        colorButton.Size = UDim2.new(0, 220, 0, 30)
+        colorButton.BackgroundColor3 = theme.Color
+        colorButton.TextColor3 = getContrastingTextColor(theme.Color)
+        colorButton.Font = Enum.Font.SourceSans
+        colorButton.TextSize = 14
+        colorButton.Text = theme.Name
+        colorButton.LayoutOrder = 1
+        colorButton.Parent = colorListFrame
+        Instance.new("UICorner", colorButton).CornerRadius = UDim.new(0, 6)
+        
+        colorButton.MouseButton1Click:Connect(function()
+            ApplyTheme(theme.Color)
+        end)
+    end
+    
+    -- Add padding at the bottom
+    local bottomPadding = Instance.new("Frame")
+    bottomPadding.Size = UDim2.new(1, 0, 0, 10)
+    bottomPadding.BackgroundTransparency = 1
+    bottomPadding.LayoutOrder = 2
+    bottomPadding.Parent = colorListFrame
+
+	-- Wire up main launcher and back button
+	settingsLauncher.MouseButton1Click:Connect(function() 
+		if settingsPanelOpen then
+			closeSettingsPanel()
+            -- Also ensure color list is hidden if panel is closed
+            colorListFrame.Visible = false
+            settingsBackBtn.Visible = true
+            colorThemeBtn.Visible = true
+		else
+			openSettingsPanel()
+		end
+	end)
+
+	settingsBackBtn.MouseButton1Click:Connect(closeSettingsPanel) 
+    
+    -- Wire up color theme panel toggling
+    colorThemeBtn.MouseButton1Click:Connect(function()
+        -- Show color list, hide settings main buttons
+        colorListFrame.Visible = true
+        settingsBackBtn.Visible = false
+        colorThemeBtn.Visible = false
+    end)
+    
+    colorListBackBtn.MouseButton1Click:Connect(function()
+        -- Hide color list, show settings main buttons
+        colorListFrame.Visible = false
+        settingsBackBtn.Visible = true
+        colorThemeBtn.Visible = true
+    end)
+
+	-- Keep SettingsPanel sized correctly if MainFrame resizes
+	MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if settingsPanelOpen and SettingsPanel then
+			-- If it's open, just maintain the full-size-minus-title-bar
+            SettingsPanel.Size = UDim2.new(1, 0, 1, -TITLE_BAR_HEIGHT)
+		end
+	end)
+end
+
